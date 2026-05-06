@@ -1,0 +1,52 @@
+spring:
+  application:
+    name: yelobank-loan-processing
+
+  r2dbc:
+    url: r2dbc:postgresql://localhost:5432/yelobank
+    username: postgres
+    password: postgres
+    pool:
+      initial-size: 10
+      max-size: 20
+      max-idle-time: 30m
+      validation-query: SELECT 1
+
+  flyway:
+    enabled: true
+    url: jdbc:postgresql://localhost:5432/yelobank
+    user: postgres
+    password: postgres
+    locations: classpath:db/migration
+    baselineOnMigrate: false
+    outOfOrder: false
+
+  jpa:
+    show-sql: false
+
+server:
+  port: 8081
+  compression:
+    enabled: true
+    min-response-size: 1024
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+
+logging:
+  level:
+    root: INFO
+    az.yelobank: DEBUG
+  pattern:
+    console: "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+
