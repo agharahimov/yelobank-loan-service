@@ -695,10 +695,10 @@ subprojects {
 - [ ] DataGrip connected to PostgreSQL
 
 ### Phase 2 — Auth + Gateway (Days 3-4)
-- [ ] JWT registration and login
-- [ ] Refresh token in Redis
-- [ ] Gateway routing + JWT validation filter
-- [ ] Rate limiting in Gateway
+- [x] JWT registration and login
+- [x] Refresh token in Redis
+- [x] Gateway routing + JWT validation filter
+- [x] Rate limiting in Gateway
 
 ### Phase 3 — Core Loan Flow (Week 1-2)
 - [ ] Submit application (idempotency via Redis)
@@ -740,15 +740,15 @@ subprojects {
 
 ## 13. CURRENT STATE
 
-> Nothing built yet. Starting with Phase 1.
+> Phase 2 complete. Starting with Phase 3 next.
 
 ## 14. IN PROGRESS
 
-> Phase 1 — Docker Compose + Database Migrations
+> Phase 3 — Core Loan Flow
 
 ## 15. NEXT UP
 
-> Phase 2 — JWT Authentication + API Gateway
+> Phase 4 — KYC Flow
 
 ---
 

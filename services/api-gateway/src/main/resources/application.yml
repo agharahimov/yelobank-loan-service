@@ -1,0 +1,51 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: yelobank-api-gateway
+  data:
+    redis:
+      host: localhost
+      port: 6379
+  cloud:
+    gateway:
+      routes:
+        - id: loan-processing-auth
+          uri: http://localhost:8081
+          predicates:
+            - Path=/auth/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@ipKeyResolver}"
+                redis-rate-limiter.replenishRate: 5
+                redis-rate-limiter.burstCapacity: 5
+                redis-rate-limiter.requestedTokens: 1
+        - id: loan-processing-api
+          uri: http://localhost:8081
+          predicates:
+            - Path=/api/v1/**
+          filters:
+            - name: RequestRateLimiter
+              args:
+                key-resolver: "#{@ipKeyResolver}"
+                redis-rate-limiter.replenishRate: 20
+                redis-rate-limiter.burstCapacity: 20
+                redis-rate-limiter.requestedTokens: 1
+        - id: loan-processing-actuator
+          uri: http://localhost:8081
+          predicates:
+            - Path=/actuator/**
+
+security:
+  jwt:
+    # Keep this aligned with loan-processing JWT secret.
+    secret: ${JWT_SECRET:change-me-to-a-very-long-secret-key-at-least-32-bytes}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+

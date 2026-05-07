@@ -529,3 +529,141 @@ This confirms:
 
 
 
+
+## Phase 2 - Auth + API Gateway (Kickoff)
+Date: 2026-05-07
+Scope: Implement reactive JWT authentication in `loan-processing` and JWT validation/routing in `api-gateway`.
+
+## Phase 2 - Auth + API Gateway (Complete)
+Date: 2026-05-07
+Scope: Finalize Phase 2 with refresh-token rotation, reactive JWT security context propagation, and Redis rate limiting.
+
+### What was implemented
+
+1. **API Gateway service setup**
+- Added `services/api-gateway/build.gradle.kts` with:
+  - `spring-cloud-starter-gateway`
+  - `spring-boot-starter-data-redis-reactive`
+  - `spring-boot-starter-security`
+  - JWT libs (`jjwt-api`, `jjwt-impl`, `jjwt-jackson`) for global-token validation
+- Added gateway entry point: `services/api-gateway/src/main/java/az/yelobank/gateway/GatewayApplication.java`.
+- Added route config in `services/api-gateway/src/main/resources/application.yml` routing:
+  - `/auth/**` -> `http://localhost:8081`
+  - `/api/v1/**,/actuator/**` -> `http://localhost:8081`
+- Added global JWT filter: `services/api-gateway/src/main/java/az/yelobank/gateway/filter/JwtAuthGatewayFilter.java`.
+  - Public paths bypassed: `/auth/register`, `/auth/login`, `/actuator/health`
+  - Protected paths require `Authorization: Bearer <token>`
+  - HS256 signature validation done in gateway before forwarding
+- Added gateway WebFlux security config (permit-all at Spring Security layer; gateway filter enforces JWT for protected paths):
+  - `services/api-gateway/src/main/java/az/yelobank/gateway/config/SecurityConfig.java`
+
+2. **Loan-processing auth stack**
+- Updated `services/loan-processing/build.gradle.kts` with:
+  - `spring-boot-starter-security`
+  - `spring-boot-starter-data-redis-reactive`
+  - `jjwt-api`, `jjwt-impl`, `jjwt-jackson`
+  - `spring-boot-starter-validation`
+- Added persistence model/repository for `customers` auth lookup:
+  - `.../infrastructure/persistence/entity/CustomerEntity.java`
+  - `.../infrastructure/persistence/repository/CustomerR2dbcRepository.java`
+- Added auth API contracts:
+  - Request DTOs: `RegisterRequest`, `LoginRequest`
+  - Response DTOs: `RegisterResponse`, `AuthResponse`
+- Added reactive auth service:
+  - `services/loan-processing/src/main/java/az/yelobank/loan/application/service/AuthService.java`
+  - Implements:
+    - `POST /auth/register` -> create customer in DB with BCrypt password hash
+    - `POST /auth/login` -> validate credentials, issue JWT access token + refresh token
+- Added controller:
+  - `services/loan-processing/src/main/java/az/yelobank/loan/infrastructure/web/controller/AuthController.java`
+
+3. **JWT + Redis token handling**
+- Added JWT service (HS256):
+  - `services/loan-processing/src/main/java/az/yelobank/loan/infrastructure/security/JwtService.java`
+  - Access token TTL: 15 minutes
+  - Refresh token TTL: 7 days
+- Added Redis refresh-token port + adapter:
+  - Port: `.../application/port/out/RefreshTokenPort.java`
+  - Adapter: `.../infrastructure/redis/RefreshTokenRedisAdapter.java`
+  - Storage key format: `auth:refresh:{customerId}`
+  - TTL: 7 days
+- Added loan-processing WebFlux security config:
+  - `services/loan-processing/src/main/java/az/yelobank/loan/infrastructure/security/SecurityConfig.java`
+  - `permitAll`: `/auth/**`, actuator health/metrics
+  - other endpoints require authentication
+
+4. **Database schema update for auth fields**
+- Added migration: `services/loan-processing/src/main/resources/db/migration/V8__add_auth_fields_to_customers.sql`
+  - Adds `password_hash`
+  - Adds `role` (default `CUSTOMER`)
+
+### Configuration changes
+- `services/loan-processing/src/main/resources/application.yml`
+  - Added Redis host/port config
+  - Added `security.jwt.secret`, access and refresh TTL settings
+- `services/api-gateway/src/main/resources/application.yml`
+  - Added route definitions to `loan-processing`
+  - Added shared JWT secret property for validation
+
+### Build verification
+- Command executed:
+  - `./gradlew :services:loan-processing:classes :services:api-gateway:classes --no-daemon`
+- Result:
+  - **BUILD SUCCESSFUL**
+
+### Security decisions in this phase
+- JWT algorithm: **HS256** (as defined in `MASTER_PLAN.md`)
+- Passwords stored as **BCrypt hash** in DB (never plain text)
+- Refresh tokens stored in Redis with strict TTL (7 days)
+- Gateway enforces token checks before forwarding protected requests
+
+### What was completed to finish Phase 2
+
+1. **Refresh token rotation**
+- Added `POST /auth/refresh` to `AuthController`.
+- Extended `AuthService` with refresh logic that:
+  - validates the incoming refresh token with `JwtService`
+  - checks token presence in Redis through `RefreshTokenPort`
+  - deletes the old refresh token before issuing a new pair
+  - generates and stores a new refresh token
+  - returns a fresh access + refresh pair to the client
+
+2. **Reactive JWT security context**
+- Added `JwtAuthenticationFilter` in `loan-processing` implementing `WebFilter`.
+- The filter:
+  - extracts `Authorization: Bearer ...`
+  - validates JWT signatures and expiry with `JwtService`
+  - populates `ReactiveSecurityContextHolder` with `UsernamePasswordAuthenticationToken`
+  - carries the customer ID as the principal and `ROLE_*` authority from the token claim
+- Updated `SecurityConfig` to register the filter in the WebFlux security chain.
+
+3. **Gateway rate limiting**
+- Added `RateLimiterConfig` with an IP-based `KeyResolver`.
+- Updated gateway routes to apply Redis-backed `RequestRateLimiter` filters:
+  - `/auth/**` -> 5 requests/second
+  - `/api/v1/**` -> 20 requests/second
+
+4. **Documentation status**
+- Phase 2 checklist in `MASTER_PLAN.md` marked complete.
+- Project status advanced to Phase 3 in the plan.
+
+### Phase 2 security audit note
+- The `loan-processing` service was not actually ignoring `SecurityConfig`; Spring Boot was still auto-creating a fallback reactive user because no explicit reactive user/authentication bean was present.
+- The visible symptom was the log line `Using generated security password`.
+- The fix applied here made the security stack explicitly stateless and JWT-oriented:
+  - added a custom `ServerAuthenticationEntryPoint` that returns clean `401 Unauthorized`
+  - disabled CSRF, HTTP Basic, and Form Login
+  - widened the permit list to `/auth/**` and `/actuator/**`
+  - added a no-op `ReactiveUserDetailsService` so Spring Boot stops generating a default user/password
+- The macOS Netty DNS resolver issue was addressed with the Apple Silicon native classifier:
+  - `io.netty:netty-resolver-dns-native-macos:4.1.109.Final:osx-aarch_64`
+
+### Phase 2 completion verification
+- Build command executed:
+  - `./gradlew :services:loan-processing:classes :services:api-gateway:classes --no-daemon`
+- Result:
+  - **BUILD SUCCESSFUL**
+- Phase 2 is now considered 100% complete.
+
+---
+

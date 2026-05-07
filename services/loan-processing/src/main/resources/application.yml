@@ -2,6 +2,11 @@ spring:
   application:
     name: yelobank-loan-processing
 
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
   r2dbc:
     url: r2dbc:postgresql://localhost:5432/yelobank
     username: postgres
@@ -49,4 +54,10 @@ logging:
     az.yelobank: DEBUG
   pattern:
     console: "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+
+security:
+  jwt:
+    secret: ${JWT_SECRET:change-me-to-a-very-long-secret-key-at-least-32-bytes}
+    access-ttl-minutes: 15
+    refresh-ttl-days: 7
 

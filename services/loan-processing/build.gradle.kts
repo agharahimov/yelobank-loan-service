@@ -13,10 +13,12 @@ dependencies {
 
     // Spring Data R2DBC (Reactive database access)
     implementation("org.springframework.boot:spring-boot-starter-data-r2dbc")
+    implementation("org.springframework.boot:spring-boot-starter-validation")
 
     // PostgreSQL R2DBC driver
     runtimeOnly("org.postgresql:r2dbc-postgresql")
     runtimeOnly("org.postgresql:postgresql")
+    runtimeOnly("io.netty:netty-resolver-dns-native-macos:4.1.109.Final:osx-aarch_64")
 
     // Flyway (Database migration)
     implementation("org.flywaydb:flyway-core:9.22.3")
@@ -25,6 +27,13 @@ dependencies {
 
     // Spring JDBC (required for Flyway)
     implementation("org.springframework.boot:spring-boot-starter-jdbc")
+
+    // Security and auth
+    implementation("org.springframework.boot:spring-boot-starter-security")
+    implementation("org.springframework.boot:spring-boot-starter-data-redis-reactive")
+    implementation("io.jsonwebtoken:jjwt-api:0.12.5")
+    runtimeOnly("io.jsonwebtoken:jjwt-impl:0.12.5")
+    runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.12.5")
 
     // Lombok (Boilerplate reduction)
     compileOnly("org.projectlombok:lombok")
