@@ -1,0 +1,9 @@
+server:
+  port: 8082
+
+mock:
+  credit-bureau:
+    score: ""
+    delay-ms: 200
+    fail-rate: 0.0
+

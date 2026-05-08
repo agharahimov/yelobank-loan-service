@@ -4,6 +4,10 @@ plugins {
     id("io.spring.dependency-management") version "1.1.6" apply false
 }
 
+dependencies {
+    implementation("org.springframework.boot:spring-boot-starter:3.2.5")
+}
+
 allprojects {
     repositories {
         mavenCentral()
@@ -21,5 +25,15 @@ subprojects {
     java {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    tasks.named("bootJar") {
+        enabled = false
+    }
+
+    if (path == ":services") {
+        tasks.named("bootJar") {
+            enabled = false
+        }
     }
 }

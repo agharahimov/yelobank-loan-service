@@ -39,6 +39,11 @@ dependencies {
     compileOnly("org.projectlombok:lombok")
     annotationProcessor("org.projectlombok:lombok")
 
+    // MapStruct (DTO <-> Domain <-> Entity mapping)
+    implementation("org.mapstruct:mapstruct:1.6.3")
+    annotationProcessor("org.mapstruct:mapstruct-processor:1.6.3")
+    annotationProcessor("org.projectlombok:lombok-mapstruct-binding:0.2.0")
+
     // Spring Boot Actuator (Monitoring)
     implementation("org.springframework.boot:spring-boot-starter-actuator")
 
@@ -46,6 +51,13 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("io.projectreactor:reactor-test")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+
+    // Kafka + Reactor Kafka
+    implementation("org.springframework.kafka:spring-kafka")
+    implementation("io.projectreactor.kafka:reactor-kafka:1.3.21")
+
+    // Resilience4j (Circuit Breaker + Retry)
+    implementation("io.github.resilience4j:resilience4j-spring-boot3:2.0.2")
 }
 
 

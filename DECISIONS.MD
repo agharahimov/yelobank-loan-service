@@ -667,3 +667,60 @@ Scope: Finalize Phase 2 with refresh-token rotation, reactive JWT security conte
 
 ---
 
+## Phase 3 — Core Loan Flow & Event-Driven SAGA
+Date: 2026-05-08
+Scope: Implement Stages 1–4 (Application submission, Scoring, Offer Generation, Offer Acceptance) and the event-driven interactions for Stage 2→3.
+
+### Summary of what's implemented
+- Stage 1: Loan application submission endpoint (POST /api/v1/loans) with idempotency support and correlation IDs.
+- Stage 2: Credit scoring triggered by `loan-applications` Kafka events and publishing `scoring-results` on completion.
+- Stage 3: Offer generation consumer listens on `scoring-results`, computes offers, persists `loan_offers`, and publishes `loan-offers` events.
+- Stage 4: Offer acceptance endpoint (POST /api/v1/loans/{id}/offer/accept) with optimistic locking and status transition to OFFER_ACCEPTED.
+
+### Key technical decisions made in Phase 3
+
+- Kafka for async scoring and offer generation
+  - Rationale: Decouples scoring from request thread, enables retries, and supports eventual consistency across services.
+
+- Persistable interface for R2DBC UUID entities
+  - Rationale: We generate UUIDs on the application side for new `LoanOffer` records. Spring Data/R2DBC decides INSERT vs UPDATE based on `Persistable.isNew()`. Without explicit `isNew()` returning true for newly-created UUID entities, the framework attempts an UPDATE which fails if the row does not exist. We implemented `Persistable<UUID>` and a transient `isNewEntity` flag with `setAsNew()` to force INSERT for freshly-created offers.
+
+- MapStruct for model mapping
+  - Rationale: Keeps entity, domain, and DTO layers separated and concise. Mappers are configured to be null-safe at the adapter layer (using `Mono.justOrEmpty(...)` in reactive code) to avoid Reactor null-emission issues.
+
+- Resilience4j for Credit Bureau integration
+  - Rationale: External mock credit bureau calls are wrapped with resilience patterns (retry/circuit-breaker) to avoid cascading failures during scoring.
+
+### Accept Offer behaviour and error codes
+
+- Behavior: `OfferAcceptanceService` validates current loan state and user ownership. If the loan is not in `OFFER_GENERATED` state, it responds with HTTP 400 Bad Request (business rule violation).
+- Concurrent updates: If optimistic locking detects a concurrent update during acceptance, the service maps the resulting `OptimisticLockingFailureException` to HTTP 409 Conflict.
+- Why 400 vs 409 is acceptable: 400 indicates a client action is invalid given the current domain state (e.g., repeated acceptance or offer not generated). 409 indicates a concurrency conflict unrelated to client intent — the operation would have been valid but the state changed concurrently. Distinguishing these helps clients implement correct retry/backoff logic.
+
+### Differences vs MASTER_PLAN.md observed during Phase 3
+
+- Persistable pattern added for R2DBC/UUID handling: not explicit in original plan but required to avoid UPDATE-on-insert failures.
+- Additional defensive null-safety around MapStruct mappers to avoid Reactor null emissions that surface as 500s in HTTP.
+
+### Code cleanup actions performed
+
+- Removed `TODO` placeholder in `LoanScoringConsumer` and used event-provided `finCode` when available.
+- Added a `GlobalExceptionHandler` mapping `IllegalStateException` to 400 and `OptimisticLockingFailureException` to 409.
+- Ensured adapters convert MapStruct null results to `Mono.empty()` rather than emitting nulls.
+
+### Phase 3 Waterfall Flow (final confirmation)
+
+- Submission (Stage 1): Client POSTs loan application → service saves loan (PENDING) and publishes `loan-applications` event.
+- Scoring (Stage 2): `LoanScoringConsumer` consumes `loan-applications`, the scoring service runs (Resilience4j-protected), updates loan with score and status `SCORED` or `REJECTED`, and publishes `scoring-results`.
+- Offer (Stage 3): `ScoringResultConsumer` consumes `scoring-results` and for `creditScore >= 500` triggers `OfferGenerationService` which:
+  1. loads loan and verifies status is `SCORED`,
+  2. calculates interest and payment schedule,
+  3. creates `LoanOffer` and marks entity as new (Persistable pattern),
+  4. saves offer (INSERT), updates loan status to `OFFER_GENERATED`, and publishes `loan-offers` event.
+- Acceptance (Stage 4): Customer POSTs accept → `OfferAcceptanceService` validates ownership and current state `OFFER_GENERATED`, updates loan to `OFFER_ACCEPTED` using optimistic locking (versioned), and responds with loan details.
+
+### Biggest technical challenge in Phase 3
+
+The most significant challenge was aligning reactive persistence semantics with domain-generated UUIDs and the R2DBC/Spring Data lifecycle. Because we generate UUIDs in-app, Spring Data cannot rely on a null primary key to detect new entities. This required implementing the `Persistable` pattern and carefully applying it at the adapter layer to force INSERT semantics for new entities. Additionally, reactive APIs require special care around nulls (Reactor forbids onNext(null)), so MapStruct mappings needed defensive handling (adapters convert mapper results via `Mono.justOrEmpty(...)`). Both of these issues caused runtime failures (500s, TransientDataAccessResourceException) that were non-obvious until reproduced end-to-end.
+
+
