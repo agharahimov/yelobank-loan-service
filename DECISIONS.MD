@@ -726,8 +726,8 @@ The most significant challenge was aligning reactive persistence semantics with 
 ---
 
 ## Phase 4 — KYC Flow, Audit Logging, and Runtime Compatibility Decisions
-Date: 2026-05-08
-Scope: Align Java development runtime, complete audit logging, add mock KYC integration, and document reactive/resilience decisions.
+Date: 2026-05-12
+Scope: Complete the KYC upload flow, mock KYC service, audit trail, WebClient wiring, security cleanup, and deterministic testing strategy.
 
 ### Java 17 decision
 - Java 17 was chosen over Java 21 for development environment stability.
@@ -742,9 +742,89 @@ Scope: Align Java development runtime, complete audit logging, add mock KYC inte
 - The mock KYC service uses the `MOCK_KYC_SCENARIO` environment variable.
 - Supported scenarios are `PASS`, `FAIL`, `TIMEOUT`, and `ERROR`.
 - The `TIMEOUT` scenario enables circuit breaker testing without modifying application code.
+- FIN-prefix rules take priority over scenario fallback for deterministic database-driven tests: FIN starting with `33` fails KYC, and FIN starting with `77` passes KYC.
 
 ### KYC verification audit trail decision
 - `KycVerificationEntity` is saved for both pass and fail outcomes.
 - This preserves regulatory audit trail completeness and supports later manual-review analysis.
+
+### Multipart KYC integration decision
+- The customer KYC endpoint accepts multipart parts `selfie`, `document_front`, and `document_back`.
+- The outbound KYC adapter uses `MultipartBodyBuilder` with `BodyInserters.fromMultipartData(...)` to build a WebFlux-compatible multipart request.
+- The KYC service receives the customer's FIN code from the loan/customer data and returns match score, status, and extracted document data.
+
+### WebClient bean naming decision
+- Separate WebClient instances are used for external dependencies instead of sharing one generic bean.
+- Config bean names use `creditBureauWebClientInstance` and `kycServiceWebClientInstance` to avoid collisions with adapter component bean names such as `creditBureauWebClient` and `kycWebClient`.
+- Adapter constructors use explicit `@Qualifier(...)` parameters so each dependency calls the correct base URL (`8082` for credit bureau, `8084` for KYC).
+
+### Security startup decision
+- A `ReactiveUserDetailsService` bean returning `Mono.empty()` is registered because authentication is JWT-based.
+- This prevents Spring Security from creating default users/passwords or failing due to empty user configuration while keeping endpoint authorization controlled by the JWT filter and method/security rules.
+
+### Debugging decision
+- The generic exception handler logs full stack traces with `log.error("KYC FLOW CRASH: ", ex)` and returns the actual exception message during development.
+- This made misrouted WebClient calls visible, including the earlier `POST http://localhost:8082/verify` issue.
+
+---
+
+## Phase 5 — Disbursement, Final Approval, Outbox, and Mock CBS Progress
+Date: 2026-05-12
+Scope: Record Phase 5 progress completed so far. Phase 5 is not complete yet.
+
+### Current Phase 5 status decision
+- Phase 5 remains in progress.
+- Completed so far:
+  - Admin manual KYC review endpoint.
+  - Customer document signing endpoint and `DOCUMENTS_SIGNED` transition.
+  - Final approval transition to `APPROVED`.
+  - Transactional outbox entry creation for `LOAN_APPROVED`.
+  - Outbox relay scheduler for publishing approval events.
+  - Mock Core Banking service scaffold.
+- Still pending:
+  - Loan-processing integration with Mock CBS.
+  - Circuit breaker around CBS calls.
+  - Compensation for CBS/disbursement failure.
+  - Repayment schedule generation.
+
+### Admin manual review decision
+- Admin manual review is exposed at `PUT /api/v1/admin/loans/{id}/review`.
+- Access is restricted to `LOAN_OFFICER` and `ADMIN` roles with reactive method security.
+- Only loans in `PENDING_MANUAL_REVIEW` can be reviewed.
+- `APPROVE` transitions the loan to `KYC_PASSED`.
+- `REJECT` transitions the loan to `REJECTED`.
+- Audit `changed_by` stores the actor role (`LOAN_OFFICER` or `ADMIN`) for manual review entries.
+
+### Document signing decision
+- Customer signing is exposed at `POST /api/v1/loans/{id}/sign`.
+- Only the authenticated customer who owns the loan can sign.
+- Signing is only allowed from `KYC_PASSED`.
+- The endpoint transitions the loan to `DOCUMENTS_SIGNED`, writes a customer audit entry, then triggers final approval.
+
+### Final approval and transactional outbox decision
+- Final approval is implemented in `FinalApprovalService`.
+- `TransactionalOperator` is used instead of `@Transactional` so the reactive transaction is explicit.
+- A pessimistic lock query (`SELECT * FROM loans WHERE id = :id FOR UPDATE`) is used before approval.
+- The `APPROVED` status update and the `LOAN_APPROVED` outbox insert happen in the same database transaction.
+- If either database operation fails, both roll back.
+- The outbox payload is serialized with Jackson and stored in PostgreSQL `JSONB` using the R2DBC Postgres `Json` codec.
+- `OutboxEventEntity` implements `Persistable<UUID>` and uses `setAsNew()` to force INSERT semantics for generated UUIDs.
+
+### Outbox relay decision
+- Scheduling is enabled in `LoanProcessingApplication`.
+- `OutboxRelayScheduler` runs every 5 seconds.
+- It reads rows where `published_at IS NULL` and publishes them to Kafka topic `loan-approvals`.
+- Kafka message key is the loan ID (`aggregateId`) as a string to preserve per-loan ordering.
+- `published_at` is updated only after Kafka send succeeds.
+- If Kafka send fails, the row stays unpublished and is retried on the next scheduler cycle, giving at-least-once delivery.
+
+### Mock Core Banking scaffold decision
+- `services/mock-core-banking` is scaffolded as a Java 17 Spring WebFlux service.
+- It exposes:
+  - `POST /disburse`
+  - `GET /account/{customerId}/balance`
+- It supports `MOCK_CBS_FAIL` and `MOCK_DELAY_MS` environment variables.
+- It is registered in Docker Compose on port `8083`.
+- Full loan-processing integration with this mock service is intentionally deferred to the next Phase 5 task.
 
 

@@ -179,6 +179,20 @@ services:
     networks:
       - yelobank-net
 
+  mock-core-banking:
+    build:
+      context: .
+      dockerfile: services/mock-core-banking/Dockerfile
+    container_name: yelobank-mock-core-banking
+    restart: unless-stopped
+    environment:
+      - MOCK_CBS_FAIL=false
+      - MOCK_DELAY_MS=300
+    ports:
+      - "8083:8083"
+    networks:
+      - yelobank-net
+
 volumes:
   postgres_data:
   redis_data:

@@ -48,6 +48,11 @@ public class KafkaConfig {
     }
 
     @Bean
+    public NewTopic loanApprovalsTopic() {
+        return new NewTopic("loan-approvals", 1, (short) 1);
+    }
+
+    @Bean
     public ReactiveKafkaProducerTemplate<String, String> reactiveKafkaProducerTemplate() {
         Map<String, Object> props = new HashMap<>();
         props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);

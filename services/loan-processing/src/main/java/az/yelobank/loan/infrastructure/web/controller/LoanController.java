@@ -3,8 +3,13 @@ package az.yelobank.loan.infrastructure.web.controller;
 import az.yelobank.loan.application.service.LoanApplicationService;
 import az.yelobank.loan.application.service.OfferAcceptanceService;
 import az.yelobank.loan.application.service.KycOrchestrationService;
+import az.yelobank.loan.application.service.AuditLogService;
+import az.yelobank.loan.application.service.FinalApprovalService;
 import az.yelobank.loan.application.port.out.LoanOfferRepositoryPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.domain.enums.LoanStatus;
+import az.yelobank.loan.domain.exception.InvalidLoanStateException;
+import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.domain.model.LoanOffer;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
@@ -14,6 +19,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.codec.multipart.FilePart;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -43,6 +49,8 @@ public class LoanController {
     private final LoanApplicationService loanApplicationService;
     private final OfferAcceptanceService offerAcceptanceService;
     private final KycOrchestrationService kycOrchestrationService;
+    private final AuditLogService auditLogService;
+    private final FinalApprovalService finalApprovalService;
     private final LoanRepositoryPort loanRepositoryPort;
     private final LoanOfferRepositoryPort loanOfferRepositoryPort;
 
@@ -134,6 +142,45 @@ public class LoanController {
         log.info("Customer {} submitting KYC for loan: {}", customerId, id);
 
         return kycOrchestrationService.processKyc(id, customerUuid, selfie, documentFront, documentBack);
+    }
+
+    @PostMapping("/{id}/sign")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    @ResponseStatus(HttpStatus.OK)
+    public Mono<LoanResponse> signDocuments(Authentication authentication, @PathVariable UUID id) {
+        String customerId = authentication.getName();
+        UUID customerUuid = UUID.fromString(customerId);
+
+        log.info("Customer {} signing loan documents for loan: {}", customerId, id);
+
+        return loanRepositoryPort.findById(id)
+                .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))
+                .flatMap(loan -> {
+                    if (!customerUuid.equals(loan.getCustomerId())) {
+                        return Mono.error(new AccessDeniedException("Not loan owner"));
+                    }
+
+                    if (loan.getStatus() != LoanStatus.KYC_PASSED) {
+                        return Mono.error(new InvalidLoanStateException("Loan must be in KYC_PASSED status to proceed with signing."));
+                    }
+
+                    LoanStatus previousStatus = loan.getStatus();
+                    loan.setStatus(LoanStatus.DOCUMENTS_SIGNED);
+
+                    return loanRepositoryPort.update(loan)
+                            .flatMap(updatedLoan -> auditLogService.logStatusChange(
+                                    updatedLoan.getId(),
+                                    previousStatus,
+                                    LoanStatus.DOCUMENTS_SIGNED,
+                                    customerId,
+                                    updatedLoan.getCorrelationId(),
+                                    "Customer signed loan agreement documents"
+                            ).thenReturn(updatedLoan));
+                })
+                .flatMap(updatedLoan -> finalApprovalService.approve(id)
+                        .then(loanRepositoryPort.findById(id))
+                        .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found"))))
+                .map(this::toLoanResponse);
     }
 
     private LoanResponse toLoanResponse(Loan loan) {

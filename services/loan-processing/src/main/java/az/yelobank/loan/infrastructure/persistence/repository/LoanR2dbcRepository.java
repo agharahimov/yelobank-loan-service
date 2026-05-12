@@ -25,5 +25,8 @@ public interface LoanR2dbcRepository extends R2dbcRepository<LoanEntity, UUID> {
      */
     Mono<LoanEntity> findByCorrelationId(UUID correlationId);
 
+    @Query("SELECT * FROM loans WHERE id = :id FOR UPDATE")
+    Mono<LoanEntity> findByIdForUpdate(UUID id);
+
 }
 

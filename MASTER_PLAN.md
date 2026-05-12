@@ -707,16 +707,26 @@ subprojects {
 - [ ] Offer acceptance (optimistic locking)
 
 ### Phase 4 — KYC Flow (Week 2)
-- [ ] Mock KYC service (multipart upload)
-- [ ] KYC integration in loan flow
-- [ ] Manual review path for failures
-- [ ] Audit logging throughout
+- [x] Mock KYC service (multipart upload)
+- [x] KYC integration in loan flow
+- [x] Manual review path for failures
+- [x] Audit logging throughout
+- [x] Resilience4j circuit breaker for KYC dependency
+- [x] FIN-prefix based deterministic KYC test scenarios
+
+**Phase 4 summary:** The loan-processing service now exposes a customer-protected multipart KYC upload endpoint, calls a dedicated mock KYC service through a separately qualified WebClient, stores verification results, updates loan status to `KYC_PASSED`, `KYC_FAILED`, or `PENDING_MANUAL_REVIEW`, and writes audit entries inside the reactive chain. The mock KYC service supports scenario-based testing plus deterministic FIN-prefix outcomes (`33` = fail, `77` = pass).
 
 ### Phase 5 — Disbursement + Repayment (Week 2-3)
-- [ ] Outbox pattern + relay scheduler
+- [x] Admin manual review endpoint for KYC failures
+- [x] Document signing endpoint and `DOCUMENTS_SIGNED` transition
+- [x] Final approval transition with transactional outbox entry
+- [x] Outbox relay scheduler publishing `LOAN_APPROVED` events
+- [x] Mock Core Banking service scaffold
 - [ ] Mock CBS integration + circuit breaker
 - [ ] Compensating transaction on failure
 - [ ] Repayment schedule generation
+
+**Phase 5 progress so far:** Manual KYC review, customer document signing, final approval, and the transactional outbox foundation are implemented. Final approval updates the loan to `APPROVED` and inserts a `LOAN_APPROVED` outbox event in one reactive database transaction. The outbox relay scheduler publishes pending approval events to Kafka topic `loan-approvals` every 5 seconds and marks `published_at` only after Kafka send succeeds. A mock Core Banking service has been scaffolded on port `8083` with `/disburse` and balance endpoints, but full loan-processing CBS integration, failure compensation, and repayment schedule generation are still pending.
 
 ### Phase 6 — Observability (Week 3)
 - [ ] Prometheus metrics (custom + actuator)
@@ -740,15 +750,15 @@ subprojects {
 
 ## 13. CURRENT STATE
 
-> Phase 3 complete.
+> Phase 4 complete.
 
 ## 14. IN PROGRESS
 
-> Phase 4 — KYC Flow
+> Phase 5 — Disbursement + Repayment
 
 ## 15. NEXT UP
 
-> Phase 5 — Disbursement + Repayment
+> Phase 6 — Observability
 
 ---
 
