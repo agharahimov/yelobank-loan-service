@@ -9,6 +9,7 @@ public enum LoanStatus {
     REJECTED,                   // Stage 2: Score < 500
     OFFER_GENERATED,            // Stage 3: Offer calculated and saved
     OFFER_ACCEPTED,             // Stage 4: Customer accepts offer
+    KYC_PENDING,                // Stage 5: Customer submitted KYC documents
     KYC_PASSED,                 // Stage 5: Biometric verification passed
     KYC_FAILED,                 // Stage 5: Biometric verification failed
     PENDING_MANUAL_REVIEW,      // Stage 5: Manual review required

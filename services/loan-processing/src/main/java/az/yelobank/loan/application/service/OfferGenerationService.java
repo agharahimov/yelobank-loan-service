@@ -4,6 +4,7 @@ import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.LoanOfferRepositoryPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
+import az.yelobank.loan.domain.exception.InvalidLoanStateException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.domain.model.LoanOffer;
 import lombok.RequiredArgsConstructor;
@@ -28,6 +29,7 @@ public class OfferGenerationService {
     private final LoanRepositoryPort loanRepository;
     private final LoanOfferRepositoryPort offerRepository;
     private final EventPublisherPort eventPublisher;
+    private final AuditLogService auditLogService;
 
     /**
      * Generate offer for a scored loan.
@@ -42,7 +44,7 @@ public class OfferGenerationService {
         return loanRepository.findById(loanId)
                 .flatMap(loan -> {
                     if (loan.getStatus() != LoanStatus.SCORED) {
-                        return Mono.error(new IllegalStateException("Loan must be in SCORED status to generate offer"));
+                        return Mono.error(new InvalidLoanStateException("Loan must be in SCORED status to generate offer"));
                     }
                     return createAndSaveOffer(loan);
                 })
@@ -130,7 +132,14 @@ public class OfferGenerationService {
                 })
                 .flatMap(updatedLoan -> eventPublisher.publishLoanOfferGenerated(
                         updatedLoan.getId().toString(),
-                        offerId != null ? offerId.toString() : null))
+                        offerId != null ? offerId.toString() : null)
+                        .then(auditLogService.logStatusChange(
+                                updatedLoan.getId(),
+                                LoanStatus.SCORED,
+                                LoanStatus.OFFER_GENERATED,
+                                "SYSTEM",
+                                updatedLoan.getCorrelationId(),
+                                "Offer generated after scoring")))
                 .then();
     }
 

@@ -4,8 +4,8 @@ import az.yelobank.loan.application.port.out.CreditBureauPort;
 import az.yelobank.loan.infrastructure.web.dto.response.CreditScoreResponse;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -16,10 +16,13 @@ import reactor.core.publisher.Mono;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class CreditBureauWebClient implements CreditBureauPort {
 
     private final WebClient webClient;
+
+    public CreditBureauWebClient(@Qualifier("creditBureauWebClientInstance") WebClient webClient) {
+        this.webClient = webClient;
+    }
 
     @Override
     @CircuitBreaker(name = "creditBureau", fallbackMethod = "creditBureauFallback")

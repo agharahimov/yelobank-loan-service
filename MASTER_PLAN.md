@@ -17,7 +17,7 @@ decisions, patterns, and tradeoffs at a professional level.
 - **Report deadline:** 1 month from project start
 - **Defense:** Yes, verbal defense required
 - **Code submission:** Not required (report only)
-- **Language:** Java 21
+- **Language:** Java 17
 - **Build tool:** Gradle with Kotlin DSL (build.gradle.kts) — used by YeloBank
 - **IDE:** IntelliJ IDEA + GitHub Copilot
 
@@ -32,18 +32,18 @@ decisions, patterns, and tradeoffs at a professional level.
 - Better multi-module project support
 - Industry standard for modern Java/Spring projects
 
-### Why Java 21
-- Latest LTS (Long Term Support) release
-- Minimum requirement for Spring Boot 3.x is Java 17 — Java 21 exceeds this safely
+### Why Java 17
+- Stable LTS (Long Term Support) release for the current development environment
+- Minimum requirement for Spring Boot 3.x is Java 17
 - All libraries used are fully compatible: WebFlux, R2DBC, Resilience4j, Kafka, Testcontainers
-- Java 21 introduces Virtual Threads (Project Loom) — worth mentioning in report as context
+- Java 21 remains the production target and introduces Virtual Threads (Project Loom) — worth mentioning in report as context
   for why reactive programming matters even more now
 
 ### Project creation in IntelliJ
 - New Project → Spring Initializr
 - Language: Java
 - Build system: Gradle - Kotlin
-- Java version: 21
+- Java version: 17
 - Group: az.yelobank
 - Artifact: loan-processing
 - Packaging: Jar
@@ -194,7 +194,7 @@ mock KYC services before receiving production credentials.
 
 ## 6. FULL TECHNOLOGY STACK
 
-### Application Services (all Java 21, Spring Boot 3.x, Gradle Kotlin DSL)
+### Application Services (all Java 17, Spring Boot 3.x, Gradle Kotlin DSL)
 
 | Service              | Technology                      | Port |
 |---|---|---|
@@ -674,8 +674,8 @@ subprojects {
     apply(plugin = "io.spring.dependency-management")
 
     java {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     repositories {
@@ -740,15 +740,15 @@ subprojects {
 
 ## 13. CURRENT STATE
 
-> Phase 2 complete. Starting with Phase 3 next.
+> Phase 3 complete.
 
 ## 14. IN PROGRESS
 
-> Phase 3 — Core Loan Flow
+> Phase 4 — KYC Flow
 
 ## 15. NEXT UP
 
-> Phase 4 — KYC Flow
+> Phase 5 — Disbursement + Repayment
 
 ---
 
@@ -758,7 +758,7 @@ subprojects {
 | Decision           | Choice                   | Alternative Considered |
 |---|---|---|
 | Build tool         | Gradle Kotlin DSL        | Maven                  |
-| Java version       | Java 21                  | Java 17                |
+| Java version       | Java 17                  | Java 21                |
 | Reactive framework | WebFlux                  | Spring MVC             |
 | Saga type          | Orchestration            | Choreography           |
 | KYC integration    | Mock SIMA service        | Skip KYC entirely      |

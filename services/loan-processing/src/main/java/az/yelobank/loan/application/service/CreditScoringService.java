@@ -26,6 +26,7 @@ public class CreditScoringService {
     private final CreditBureauPort creditBureauPort;
     private final LoanRepositoryPort loanRepository;
     private final EventPublisherPort eventPublisher;
+    private final AuditLogService auditLogService;
 
     /**
      * Process credit scoring for a loan.
@@ -44,6 +45,7 @@ public class CreditScoringService {
      * Update loan with credit score and determine status.
      */
     private Mono<Loan> updateLoanWithScore(Loan loan, CreditScoreResponse scoreResponse) {
+        LoanStatus previousStatus = loan.getStatus();
         loan.setCreditScore(scoreResponse.getScore());
         loan.setUpdatedAt(LocalDateTime.now());
 
@@ -57,10 +59,17 @@ public class CreditScoringService {
         }
 
         return loanRepository.update(loan)
-                .flatMap(updatedLoan -> eventPublisher.publishLoanScoringCompleted(
-                        updatedLoan.getId().toString(),
-                        updatedLoan.getCreditScore())
-                        .then(Mono.just(updatedLoan)));
+                .flatMap(updatedLoan -> auditLogService.logStatusChange(
+                                updatedLoan.getId(),
+                                previousStatus,
+                                updatedLoan.getStatus(),
+                                "SYSTEM",
+                                updatedLoan.getCorrelationId(),
+                                "Credit scoring completed")
+                        .then(eventPublisher.publishLoanScoringCompleted(
+                                updatedLoan.getId().toString(),
+                                updatedLoan.getCreditScore()))
+                        .thenReturn(updatedLoan));
     }
 
 }

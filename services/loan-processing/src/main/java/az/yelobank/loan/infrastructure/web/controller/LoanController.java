@@ -2,6 +2,7 @@ package az.yelobank.loan.infrastructure.web.controller;
 
 import az.yelobank.loan.application.service.LoanApplicationService;
 import az.yelobank.loan.application.service.OfferAcceptanceService;
+import az.yelobank.loan.application.service.KycOrchestrationService;
 import az.yelobank.loan.application.port.out.LoanOfferRepositoryPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.domain.model.Loan;
@@ -12,13 +13,16 @@ import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
@@ -38,6 +42,7 @@ public class LoanController {
 
     private final LoanApplicationService loanApplicationService;
     private final OfferAcceptanceService offerAcceptanceService;
+    private final KycOrchestrationService kycOrchestrationService;
     private final LoanRepositoryPort loanRepositoryPort;
     private final LoanOfferRepositoryPort loanOfferRepositoryPort;
 
@@ -111,6 +116,24 @@ public class LoanController {
         log.info("Customer {} accepting offer for loan: {}", customerId, id);
 
         return offerAcceptanceService.acceptOffer(id, customerUuid);
+    }
+
+    @PostMapping("/{id}/kyc")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    @ResponseStatus(HttpStatus.OK)
+    public Mono<LoanResponse> submitKyc(
+            Authentication authentication,
+            @PathVariable UUID id,
+            @RequestPart("selfie") FilePart selfie,
+            @RequestPart("document_front") FilePart documentFront,
+            @RequestPart("document_back") FilePart documentBack) {
+
+        String customerId = authentication.getName();
+        UUID customerUuid = UUID.fromString(customerId);
+
+        log.info("Customer {} submitting KYC for loan: {}", customerId, id);
+
+        return kycOrchestrationService.processKyc(id, customerUuid, selfie, documentFront, documentBack);
     }
 
     private LoanResponse toLoanResponse(Loan loan) {

@@ -26,6 +26,7 @@ public class OfferAcceptanceService {
 
     private final LoanRepositoryPort loanRepository;
     private final LoanOfferRepositoryPort offerRepository;
+    private final AuditLogService auditLogService;
 
     public Mono<LoanResponse> acceptOffer(UUID loanId, UUID customerId) {
         return loanRepository.findById(loanId)
@@ -39,10 +40,19 @@ public class OfferAcceptanceService {
                         return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Loan is not in OFFER_GENERATED status"));
                     }
 
+                    LoanStatus previousStatus = loan.getStatus();
                     loan.setStatus(LoanStatus.OFFER_ACCEPTED);
                     loan.setUpdatedAt(LocalDateTime.now());
 
                     return loanRepository.update(loan)
+                            .flatMap(updatedLoan -> auditLogService.logStatusChange(
+                                            updatedLoan.getId(),
+                                            previousStatus,
+                                            LoanStatus.OFFER_ACCEPTED,
+                                            "CUSTOMER",
+                                            updatedLoan.getCorrelationId(),
+                                            "Loan offer accepted by customer")
+                                    .thenReturn(updatedLoan))
                             .map(this::mapToResponse)
                             .onErrorMap(OptimisticLockingFailureException.class,
                                     ex -> new ResponseStatusException(HttpStatus.CONFLICT, "Concurrent update detected"));

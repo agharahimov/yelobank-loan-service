@@ -8,10 +8,17 @@ import org.springframework.web.reactive.function.client.WebClient;
 @Configuration
 public class WebClientConfig {
 
-    @Bean
-    public WebClient webClient(@Value("${mock.credit-bureau.url:http://localhost:8082}") String creditBureauUrl) {
+    @Bean("creditBureauWebClientInstance")
+    public WebClient creditBureauWebClientInstance(@Value("${mock.credit-bureau.url:http://localhost:8082}") String creditBureauUrl) {
         return WebClient.builder()
                 .baseUrl(creditBureauUrl)
+                .build();
+    }
+
+    @Bean("kycServiceWebClientInstance")
+    public WebClient kycServiceWebClientInstance(@Value("${kyc.service.url:http://localhost:8084}") String kycServiceUrl) {
+        return WebClient.builder()
+                .baseUrl(kycServiceUrl)
                 .build();
     }
 }

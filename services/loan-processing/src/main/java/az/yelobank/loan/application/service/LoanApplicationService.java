@@ -28,6 +28,7 @@ public class LoanApplicationService {
     private final LoanRepositoryPort loanRepository;
     private final IdempotencyPort idempotencyPort;
     private final EventPublisherPort eventPublisher;
+    private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
 
     /**
@@ -74,8 +75,15 @@ public class LoanApplicationService {
                 .flatMap(savedLoan -> {
                     LoanResponse response = mapToResponse(savedLoan);
 
-                    // Cache the response for idempotency
-                    return cacheResponse(idempotencyKey, response)
+                    return auditLogService.logStatusChange(
+                                    savedLoan.getId(),
+                                    null,
+                                    LoanStatus.PENDING,
+                                    "CUSTOMER",
+                                    savedLoan.getCorrelationId(),
+                                    "Loan application submitted")
+                            // Cache the response for idempotency
+                            .then(cacheResponse(idempotencyKey, response))
                             // Publish event to Kafka
                             .then(eventPublisher.publishLoanApplicationReceived(
                                     savedLoan.getId().toString(),

@@ -46,9 +46,9 @@ management:
   endpoint:
     health:
       show-details: always
-  metrics:
-    export:
-      prometheus:
+  prometheus:
+    metrics:
+      export:
         enabled: true
 
 logging:
@@ -67,4 +67,8 @@ security:
 mock:
   credit-bureau:
     url: http://localhost:8082
+
+kyc:
+  service:
+    url: ${KYC_SERVICE_URL:http://localhost:8084}
 

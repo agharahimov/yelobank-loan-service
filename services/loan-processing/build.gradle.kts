@@ -6,6 +6,9 @@ plugins {
 
 description = "YeloBank Loan Processing Service"
 
+val mapstructVersion = "1.5.5.Final"
+val lombokVersion = "1.18.30"
+val lombokMapstructBindingVersion = "0.2.0"
 
 dependencies {
     // Spring Boot WebFlux (Reactive REST framework)
@@ -35,14 +38,14 @@ dependencies {
     runtimeOnly("io.jsonwebtoken:jjwt-impl:0.12.5")
     runtimeOnly("io.jsonwebtoken:jjwt-jackson:0.12.5")
 
-    // Lombok (Boilerplate reduction)
-    compileOnly("org.projectlombok:lombok")
-    annotationProcessor("org.projectlombok:lombok")
-
     // MapStruct (DTO <-> Domain <-> Entity mapping)
-    implementation("org.mapstruct:mapstruct:1.6.3")
-    annotationProcessor("org.mapstruct:mapstruct-processor:1.6.3")
-    annotationProcessor("org.projectlombok:lombok-mapstruct-binding:0.2.0")
+    implementation("org.mapstruct:mapstruct:${mapstructVersion}")
+
+    // Lombok (Boilerplate reduction)
+    compileOnly("org.projectlombok:lombok:${lombokVersion}")
+    annotationProcessor("org.projectlombok:lombok:${lombokVersion}")
+    annotationProcessor("org.mapstruct:mapstruct-processor:${mapstructVersion}")
+    annotationProcessor("org.projectlombok:lombok-mapstruct-binding:${lombokMapstructBindingVersion}")
 
     // Spring Boot Actuator (Monitoring)
     implementation("org.springframework.boot:spring-boot-starter-actuator")
@@ -63,5 +66,10 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+}
+
+tasks.withType<JavaCompile> {
+    options.compilerArgs.add("-Amapstruct.defaultComponentModel=spring")
+    options.compilerArgs.add("-Amapstruct.verbose=true")
 }
 

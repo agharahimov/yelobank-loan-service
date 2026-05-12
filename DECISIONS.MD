@@ -723,4 +723,28 @@ Scope: Implement Stages 1–4 (Application submission, Scoring, Offer Generation
 
 The most significant challenge was aligning reactive persistence semantics with domain-generated UUIDs and the R2DBC/Spring Data lifecycle. Because we generate UUIDs in-app, Spring Data cannot rely on a null primary key to detect new entities. This required implementing the `Persistable` pattern and carefully applying it at the adapter layer to force INSERT semantics for new entities. Additionally, reactive APIs require special care around nulls (Reactor forbids onNext(null)), so MapStruct mappings needed defensive handling (adapters convert mapper results via `Mono.justOrEmpty(...)`). Both of these issues caused runtime failures (500s, TransientDataAccessResourceException) that were non-obvious until reproduced end-to-end.
 
+---
+
+## Phase 4 — KYC Flow, Audit Logging, and Runtime Compatibility Decisions
+Date: 2026-05-08
+Scope: Align Java development runtime, complete audit logging, add mock KYC integration, and document reactive/resilience decisions.
+
+### Java 17 decision
+- Java 17 was chosen over Java 21 for development environment stability.
+- All features used by the current services are compatible with Java 17.
+- Java 21 remains the production target.
+
+### Audit logging implementation decision
+- Audit logging is implemented inside the reactive chain using `.flatMap(...)` / `.then(...)`.
+- `.subscribe()` is intentionally avoided for audit logging because detached subscriptions can silently fail under load and break backpressure guarantees in reactive streams.
+
+### Mock KYC scenario decision
+- The mock KYC service uses the `MOCK_KYC_SCENARIO` environment variable.
+- Supported scenarios are `PASS`, `FAIL`, `TIMEOUT`, and `ERROR`.
+- The `TIMEOUT` scenario enables circuit breaker testing without modifying application code.
+
+### KYC verification audit trail decision
+- `KycVerificationEntity` is saved for both pass and fail outcomes.
+- This preserves regulatory audit trail completeness and supports later manual-review analysis.
+
 
