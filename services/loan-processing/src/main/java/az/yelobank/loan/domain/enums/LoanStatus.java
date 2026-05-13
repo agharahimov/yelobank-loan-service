@@ -16,6 +16,7 @@ public enum LoanStatus {
     DOCUMENTS_SIGNED,           // Stage 6: E-signature completed
     APPROVED,                   // Stage 7: Final approval
     DISBURSED,                  // Stage 8: Money transferred
+    DISBURSED_FAILED,           // Stage 8: Disbursement failed and requires manual intervention
     ACTIVE,                     // Stage 9: Repayment schedule active
 }
 

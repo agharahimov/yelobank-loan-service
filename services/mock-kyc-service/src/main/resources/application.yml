@@ -1,0 +1,6 @@
+server:
+  port: 8084
+
+mock:
+  kyc:
+    scenario: ${MOCK_KYC_SCENARIO:PASS}

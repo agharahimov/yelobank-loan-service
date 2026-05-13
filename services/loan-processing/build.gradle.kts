@@ -61,6 +61,7 @@ dependencies {
 
     // Resilience4j (Circuit Breaker + Retry)
     implementation("io.github.resilience4j:resilience4j-spring-boot3:2.0.2")
+    implementation("io.github.resilience4j:resilience4j-reactor:2.0.2")
 }
 
 

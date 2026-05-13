@@ -4,6 +4,7 @@ import az.yelobank.loan.domain.exception.DuplicateApplicationException;
 import az.yelobank.loan.domain.exception.InvalidLoanStateException;
 import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.exception.KycServiceUnavailableException;
+import az.yelobank.loan.domain.exception.CoreBankingException;
 import az.yelobank.loan.infrastructure.web.dto.response.ErrorResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
@@ -86,6 +87,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(KycServiceUnavailableException.class)
     public ResponseEntity<ErrorResponse> handleKycUnavailable(KycServiceUnavailableException ex, ServerWebExchange exchange) {
         ErrorResponse body = buildError(HttpStatus.SERVICE_UNAVAILABLE, "KYC Unavailable", ex.getMessage(), exchange, null);
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
+    }
+
+    @ExceptionHandler(CoreBankingException.class)
+    public ResponseEntity<ErrorResponse> handleCoreBankingUnavailable(CoreBankingException ex, ServerWebExchange exchange) {
+        ErrorResponse body = buildError(HttpStatus.SERVICE_UNAVAILABLE, "Core Banking Unavailable", ex.getMessage(), exchange, null);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
     }
 
