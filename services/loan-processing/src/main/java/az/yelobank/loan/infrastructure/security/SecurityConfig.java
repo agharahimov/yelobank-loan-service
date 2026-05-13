@@ -38,7 +38,14 @@ public class SecurityConfig {
                 )
                 .addFilterAt(jwtAuthenticationFilter, SecurityWebFiltersOrder.AUTHENTICATION)
                 .authorizeExchange(exchanges -> exchanges
-                        .pathMatchers("/auth/**", "/actuator/**").permitAll()
+                        .pathMatchers(
+                                "/auth/**",
+                                "/actuator/**",
+                                "/webjars/**",
+                                "/v3/api-docs/**",
+                                "/swagger-ui/**",
+                                "/swagger-ui.html"
+                        ).permitAll()
                         .anyExchange().authenticated()
                 )
                 .build();

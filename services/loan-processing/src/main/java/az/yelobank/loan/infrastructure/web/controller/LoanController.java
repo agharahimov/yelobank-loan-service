@@ -15,10 +15,16 @@ import az.yelobank.loan.domain.model.LoanOffer;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanOfferResponse;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.codec.multipart.FilePart;
+import org.springframework.http.codec.multipart.Part;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -44,6 +50,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/loans")
 @RequiredArgsConstructor
+@Tag(name = "Loans", description = "Loan application, offer, KYC, and signing APIs")
 public class LoanController {
 
     private final LoanApplicationService loanApplicationService;
@@ -60,6 +67,7 @@ public class LoanController {
      */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary = "Submit loan application", description = "Creates a new loan application for the authenticated customer using an idempotency key.")
     public Mono<LoanResponse> submitApplication(
             Authentication authentication,
             @RequestHeader(value = "Idempotency-Key", required = true) UUID idempotencyKey,
@@ -79,6 +87,7 @@ public class LoanController {
      * GET /api/v1/loans/{id}
      */
     @GetMapping("/{id}")
+    @Operation(summary = "Get loan details", description = "Returns loan details for the authenticated customer if they own the loan.")
     public Mono<LoanResponse> getLoan(Authentication authentication, @PathVariable UUID id) {
         log.info("Fetching loan details for ID: {}", id);
         UUID customerId = UUID.fromString(authentication.getName());
@@ -95,6 +104,7 @@ public class LoanController {
      * GET /api/v1/loans/{id}/offer
      */
     @GetMapping("/{id}/offer")
+    @Operation(summary = "Get current loan offer", description = "Returns the generated offer for a customer-owned loan.")
     public Mono<LoanOfferResponse> getOffer(Authentication authentication, @PathVariable UUID id) {
         log.info("Fetching offer for loan ID: {}", id);
         UUID customerId = UUID.fromString(authentication.getName());
@@ -114,6 +124,7 @@ public class LoanController {
      */
     @PostMapping("/{id}/offer/accept")
     @ResponseStatus(HttpStatus.OK)
+    @Operation(summary = "Accept loan offer", description = "Accepts the generated loan offer using optimistic locking.")
     public Mono<LoanResponse> acceptOffer(
             Authentication authentication,
             @PathVariable UUID id) {
@@ -126,9 +137,18 @@ public class LoanController {
         return offerAcceptanceService.acceptOffer(id, customerUuid);
     }
 
-    @PostMapping("/{id}/kyc")
+    @PostMapping(value = "/{id}/kyc", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasRole('CUSTOMER')")
     @ResponseStatus(HttpStatus.OK)
+    @Operation(
+            summary = "Upload KYC documents",
+            requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                    content = @Content(
+                            mediaType = MediaType.MULTIPART_FORM_DATA_VALUE,
+                            schema = @Schema(implementation = KycUploadRequest.class)
+                    )
+            )
+    )
     public Mono<LoanResponse> submitKyc(
             Authentication authentication,
             @PathVariable UUID id,
@@ -147,6 +167,7 @@ public class LoanController {
     @PostMapping("/{id}/sign")
     @PreAuthorize("hasRole('CUSTOMER')")
     @ResponseStatus(HttpStatus.OK)
+    @Operation(summary = "Sign loan documents", description = "Signs approved KYC loan documents and triggers final approval processing.")
     public Mono<LoanResponse> signDocuments(Authentication authentication, @PathVariable UUID id) {
         String customerId = authentication.getName();
         UUID customerUuid = UUID.fromString(customerId);
@@ -212,6 +233,42 @@ public class LoanController {
                 .acceptedAt(offer.getAcceptedAt())
                 .createdAt(offer.getCreatedAt())
                 .build();
+    }
+
+    public static class KycUploadRequest {
+
+        @Schema(type = "string", format = "binary")
+        private Part selfie;
+
+        @Schema(type = "string", format = "binary")
+        private Part document_front;
+
+        @Schema(type = "string", format = "binary")
+        private Part document_back;
+
+        public Part getSelfie() {
+            return selfie;
+        }
+
+        public void setSelfie(Part selfie) {
+            this.selfie = selfie;
+        }
+
+        public Part getDocument_front() {
+            return document_front;
+        }
+
+        public void setDocument_front(Part document_front) {
+            this.document_front = document_front;
+        }
+
+        public Part getDocument_back() {
+            return document_back;
+        }
+
+        public void setDocument_back(Part document_back) {
+            this.document_back = document_back;
+        }
     }
 
 }

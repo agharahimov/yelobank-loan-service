@@ -4,6 +4,7 @@ import az.yelobank.loan.application.port.out.CoreBankingPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.NotificationPort;
 import az.yelobank.loan.application.service.AuditLogService;
+import az.yelobank.loan.application.service.RepaymentScheduleService;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.client.dto.DisbursementRequest;
@@ -32,6 +33,7 @@ public class DisbursementConsumer {
     private final CoreBankingPort coreBankingPort;
     private final NotificationPort notificationPort;
     private final AuditLogService auditLogService;
+    private final RepaymentScheduleService repaymentScheduleService;
 
     @KafkaListener(
             topics = "loan-approvals",
@@ -108,7 +110,7 @@ public class DisbursementConsumer {
                             return Mono.empty();
                         })
                         .thenReturn(updatedLoan))
-                // TODO: Chain RepaymentScheduleService here once implemented.
+                .flatMap(updatedLoan -> repaymentScheduleService.generateSchedule(updatedLoan.getId()))
                 .then();
     }
 

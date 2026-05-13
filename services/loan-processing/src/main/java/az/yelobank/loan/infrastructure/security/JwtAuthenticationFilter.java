@@ -23,7 +23,13 @@ import reactor.core.publisher.Mono;
 public class JwtAuthenticationFilter implements WebFilter {
 
     private static final String BEARER_PREFIX = "Bearer ";
-    private static final List<String> PUBLIC_PATH_PREFIXES = List.of("/auth/", "/actuator/");
+    private static final List<String> PUBLIC_PATH_PREFIXES = List.of(
+            "/auth/",
+            "/actuator/",
+            "/webjars/",
+            "/v3/api-docs/",
+            "/swagger-ui/"
+    );
     private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
 
     private final JwtService jwtService;
@@ -72,6 +78,7 @@ public class JwtAuthenticationFilter implements WebFilter {
     private boolean isPublicPath(String path) {
         return "/auth".equals(path)
                 || "/actuator".equals(path)
+                || "/swagger-ui.html".equals(path)
                 || PUBLIC_PATH_PREFIXES.stream().anyMatch(path::startsWith);
     }
 

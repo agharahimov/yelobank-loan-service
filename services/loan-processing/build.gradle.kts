@@ -49,6 +49,7 @@ dependencies {
 
     // Spring Boot Actuator (Monitoring)
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("org.springdoc:springdoc-openapi-starter-webflux-ui:2.5.0")
 
     // Testing
     testImplementation("org.springframework.boot:spring-boot-starter-test")

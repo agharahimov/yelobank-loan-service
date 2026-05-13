@@ -8,6 +8,8 @@ import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.web.dto.request.ManualReviewRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -28,6 +30,7 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/admin")
 @RequiredArgsConstructor
+@Tag(name = "Admin", description = "Administrative loan review APIs")
 public class AdminController {
 
     private final LoanRepositoryPort loanRepositoryPort;
@@ -36,6 +39,7 @@ public class AdminController {
     @PutMapping("/loans/{id}/review")
     @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'ADMIN')")
     @ResponseStatus(HttpStatus.OK)
+    @Operation(summary = "Review loan manually", description = "Approves or rejects a loan that is waiting for manual review.")
     public Mono<LoanResponse> reviewLoan(
             Authentication authentication,
             @PathVariable UUID id,

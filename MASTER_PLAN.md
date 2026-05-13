@@ -722,11 +722,12 @@ subprojects {
 - [x] Final approval transition with transactional outbox entry
 - [x] Outbox relay scheduler publishing `LOAN_APPROVED` events
 - [x] Mock Core Banking service scaffold
-- [ ] Mock CBS integration + circuit breaker
-- [ ] Compensating transaction on failure
-- [ ] Repayment schedule generation
+- [x] Mock CBS integration + circuit breaker
+- [x] Compensating transaction on failure
+- [x] Repayment schedule generation
+- [x] Swagger/OpenAPI documentation for authenticated and multipart APIs
 
-**Phase 5 progress so far:** Manual KYC review, customer document signing, final approval, and the transactional outbox foundation are implemented. Final approval updates the loan to `APPROVED` and inserts a `LOAN_APPROVED` outbox event in one reactive database transaction. The outbox relay scheduler publishes pending approval events to Kafka topic `loan-approvals` every 5 seconds and marks `published_at` only after Kafka send succeeds. A mock Core Banking service has been scaffolded on port `8083` with `/disburse` and balance endpoints, but full loan-processing CBS integration, failure compensation, and repayment schedule generation are still pending.
+**Phase 5 summary:** Disbursement and repayment are complete. Manual KYC review, customer document signing, final approval, transactional outbox, Kafka relay, mock Core Banking, CBS integration with Resilience4j, failure compensation, repayment schedule generation, and Swagger/OpenAPI documentation are implemented. Approved loans are published through the outbox to Kafka topic `loan-approvals`, consumed by `DisbursementConsumer`, disbursed through the mock CBS, transitioned to `DISBURSED`, given repayment installments with the reducing-balance method, then moved to `ACTIVE`. Failed CBS calls transition loans to `DISBURSED_FAILED` and write audit entries for manual intervention.
 
 ### Phase 6 — Observability (Week 3)
 - [ ] Prometheus metrics (custom + actuator)
@@ -750,15 +751,15 @@ subprojects {
 
 ## 13. CURRENT STATE
 
-> Phase 4 complete.
+> Phase 5 complete.
 
 ## 14. IN PROGRESS
 
-> Phase 5 — Disbursement + Repayment
+> Phase 6 — Observability
 
 ## 15. NEXT UP
 
-> Phase 6 — Observability
+> Phase 7 — Testing
 
 ---
 

@@ -768,24 +768,24 @@ Scope: Complete the KYC upload flow, mock KYC service, audit trail, WebClient wi
 
 ---
 
-## Phase 5 — Disbursement, Final Approval, Outbox, and Mock CBS Progress
-Date: 2026-05-12
-Scope: Record Phase 5 progress completed so far. Phase 5 is not complete yet.
+## Phase 5 — Disbursement and Repayment Completion
+Date: 2026-05-13
+Scope: Record the completed Phase 5 disbursement, repayment, failure compensation, and API documentation work.
 
 ### Current Phase 5 status decision
-- Phase 5 remains in progress.
-- Completed so far:
+- Phase 5 is complete.
+- Completed scope:
   - Admin manual KYC review endpoint.
   - Customer document signing endpoint and `DOCUMENTS_SIGNED` transition.
   - Final approval transition to `APPROVED`.
   - Transactional outbox entry creation for `LOAN_APPROVED`.
   - Outbox relay scheduler for publishing approval events.
   - Mock Core Banking service scaffold.
-- Still pending:
   - Loan-processing integration with Mock CBS.
   - Circuit breaker around CBS calls.
   - Compensation for CBS/disbursement failure.
   - Repayment schedule generation.
+  - Swagger/OpenAPI documentation for authenticated and multipart APIs.
 
 ### Admin manual review decision
 - Admin manual review is exposed at `PUT /api/v1/admin/loans/{id}/review`.
@@ -825,6 +825,44 @@ Scope: Record Phase 5 progress completed so far. Phase 5 is not complete yet.
   - `GET /account/{customerId}/balance`
 - It supports `MOCK_CBS_FAIL` and `MOCK_DELAY_MS` environment variables.
 - It is registered in Docker Compose on port `8083`.
-- Full loan-processing integration with this mock service is intentionally deferred to the next Phase 5 task.
+- Loan-processing integrates with it through `CoreBankingPort` and `CoreBankingWebClient`.
+
+### Core Banking integration decision
+- `CoreBankingPort` defines the outbound disbursement contract.
+- `CoreBankingWebClient` calls `POST /disburse` using `CBS_SERVICE_URL`, defaulting to `http://localhost:8083`.
+- A Resilience4j circuit breaker named `core-banking` wraps CBS calls.
+- CBS errors are mapped to `CoreBankingException`.
+- `CoreBankingException` is exposed as HTTP `503 Service Unavailable` by the global exception handler.
+
+### Disbursement consumer decision
+- `DisbursementConsumer` listens to Kafka topic `loan-approvals` with group `disbursement-group`.
+- The consumer parses outbox payload data including loan ID, customer ID, amount, currency, and correlation ID.
+- It only processes loans in `APPROVED` status so repeated or stale events are skipped safely.
+- On successful CBS disbursement, the loan transitions from `APPROVED` to `DISBURSED`.
+- A disbursement audit log is written with the CBS transaction ID.
+- Notification delivery is attempted after disbursement, but notification failure is swallowed so it does not roll back disbursement.
+
+### Disbursement compensation decision
+- CBS failure or circuit breaker failure transitions the loan from `APPROVED` to `DISBURSED_FAILED`.
+- The failure path writes an audit entry with the failure reason and manual-intervention note.
+- The consumer returns `Mono.empty()` after handling the failure so the Kafka offset can commit and avoid infinite retries.
+- This is the compensating transaction for Phase 5 disbursement failure.
+
+### Repayment schedule decision
+- `RepaymentScheduleEntity` maps the `repayment_schedule` table.
+- It implements `Persistable<UUID>` and uses `setAsNew()` so generated UUID rows are inserted correctly by R2DBC.
+- `RepaymentScheduleR2dbcRepository` extends `ReactiveCrudRepository`, and schedule rows are persisted with `saveAll(...)`.
+- `RepaymentScheduleService.generateSchedule(UUID loanId)` loads the disbursed loan and calculates installments with the reducing-balance method.
+- The calculation uses loan amount, interest rate, term months, and `updatedAt` as the disbursement date.
+- Schedule generation saves all installment rows, transitions the loan from `DISBURSED` to `ACTIVE`, and writes an audit entry.
+- `DisbursementConsumer` calls repayment schedule generation after successful disbursement and notification handling.
+
+### Swagger/OpenAPI decision
+- Springdoc WebFlux UI is enabled in loan-processing with `springdoc-openapi-starter-webflux-ui`.
+- Swagger UI is exposed at `/swagger-ui.html`.
+- Swagger paths are public in both `SecurityConfig` and the custom JWT filter.
+- `OpenApiConfig` defines an HTTP bearer JWT security scheme so the Swagger `Authorize` button can be used for protected endpoints.
+- `AuthController`, `LoanController`, and `AdminController` are documented with OpenAPI tags and operations.
+- The KYC multipart endpoint is documented with a WebFlux multipart schema so Swagger UI renders file chooser controls for `selfie`, `document_front`, and `document_back`.
 
 
