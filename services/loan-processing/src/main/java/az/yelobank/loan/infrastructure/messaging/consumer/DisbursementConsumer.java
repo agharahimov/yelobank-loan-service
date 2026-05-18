@@ -2,6 +2,7 @@ package az.yelobank.loan.infrastructure.messaging.consumer;
 
 import az.yelobank.loan.application.port.out.CoreBankingPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.MetricsPort;
 import az.yelobank.loan.application.port.out.NotificationPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.application.service.RepaymentScheduleService;
@@ -10,15 +11,19 @@ import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.client.dto.DisbursementRequest;
 import az.yelobank.loan.infrastructure.client.dto.DisbursementResponse;
 import az.yelobank.loan.infrastructure.client.dto.NotificationRequest;
+import az.yelobank.loan.infrastructure.web.CorrelationIdFilter;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.header.Header;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -34,22 +39,26 @@ public class DisbursementConsumer {
     private final NotificationPort notificationPort;
     private final AuditLogService auditLogService;
     private final RepaymentScheduleService repaymentScheduleService;
+    private final MetricsPort metricsPort;
 
     @KafkaListener(
             topics = "loan-approvals",
             groupId = "disbursement-group",
             containerFactory = "kafkaListenerContainerFactory"
     )
-    public void consumeLoanApproval(String message) {
-        log.info("[Stage 8] Received LOAN_APPROVED event on topic loan-approvals: {}", message);
+    public void consumeLoanApproval(ConsumerRecord<String, String> record) {
+        String message = record.value();
+        String headerCorrelationId = extractCorrelationId(record);
+        log.info("action=kafka_event_received topic=loan-approvals eventType=LOAN_APPROVED correlationId={}", headerCorrelationId);
 
         try {
             Map<String, Object> event = objectMapper.readValue(message, new TypeReference<HashMap<String, Object>>() {});
             DisbursementEvent disbursementEvent = toDisbursementEvent(event);
 
             processDisbursement(disbursementEvent)
-                    .doOnError(error -> log.error("[Stage 8] Disbursement consumer failed unexpectedly for loanId={} correlationId={}",
-                            disbursementEvent.loanId(), disbursementEvent.correlationId(), error))
+                    .contextWrite(ctx -> ctx.put(CorrelationIdFilter.CORRELATION_ID_KEY, headerCorrelationId))
+                    .doOnError(error -> log.error("action=disbursement_consumer_failed loanId={} correlationId={} errorType={}",
+                            disbursementEvent.loanId(), disbursementEvent.correlationId(), error.getClass().getSimpleName(), error))
                     .onErrorResume(error -> Mono.empty())
                     .subscribe();
         } catch (Exception ex) {
@@ -60,12 +69,12 @@ public class DisbursementConsumer {
     private Mono<Void> processDisbursement(DisbursementEvent event) {
         return loanRepositoryPort.findById(event.loanId())
                 .switchIfEmpty(Mono.defer(() -> {
-                    log.warn("[Stage 8] Loan not found for disbursement event loanId={} correlationId={}", event.loanId(), event.correlationId());
+                    log.warn("action=loan_not_found loanId={} correlationId={}", event.loanId(), event.correlationId());
                     return Mono.empty();
                 }))
                 .flatMap(loan -> {
                     if (loan.getStatus() != LoanStatus.APPROVED) {
-                        log.warn("[Stage 8] Skipping disbursement for loanId={} because status={} correlationId={}",
+                        log.warn("action=skip_disbursement loanId={} currentStatus={} correlationId={}",
                                 loan.getId(), loan.getStatus(), event.correlationId());
                         return Mono.empty();
                     }
@@ -105,22 +114,24 @@ public class DisbursementConsumer {
                                 "Your loan has been disbursed."
                         ))
                         .onErrorResume(error -> {
-                            log.error("[Stage 8] Notification failed for loanId={} correlationId={}: {}",
+                            log.error("action=notification_failed loanId={} correlationId={} error={}",
                                     updatedLoan.getId(), event.correlationId(), error.getMessage());
                             return Mono.empty();
                         })
                         .thenReturn(updatedLoan))
+                .doOnNext(updatedLoan -> metricsPort.incrementDisbursementSuccess())
                 .flatMap(updatedLoan -> repaymentScheduleService.generateSchedule(updatedLoan.getId()))
                 .then();
     }
 
     private Mono<Void> handleDisbursementFailure(Loan loan, DisbursementEvent event, Throwable error) {
         String reason = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
-        log.error("[Stage 8] Disbursement FAILED for loanId={} correlationId={} reason={}",
+        log.error("action=disbursement_failed loanId={} correlationId={} reason={}",
                 loan.getId(), event.correlationId(), reason, error);
 
         loan.setStatus(LoanStatus.DISBURSED_FAILED);
         return loanRepositoryPort.update(loan)
+                .doOnSuccess(updatedLoan -> metricsPort.incrementDisbursementFailure())
                 .flatMap(updatedLoan -> auditLogService.logStatusChange(
                         updatedLoan.getId(),
                         LoanStatus.APPROVED,
@@ -147,6 +158,14 @@ public class DisbursementConsumer {
             return BigDecimal.valueOf(number.doubleValue());
         }
         return new BigDecimal(value.toString());
+    }
+
+    private String extractCorrelationId(ConsumerRecord<String, String> record) {
+        Header header = record.headers().lastHeader(CorrelationIdFilter.CORRELATION_HEADER);
+        if (header == null || header.value() == null) {
+            return UUID.randomUUID().toString();
+        }
+        return new String(header.value(), StandardCharsets.UTF_8);
     }
 
     private record DisbursementEvent(UUID loanId, UUID customerId, BigDecimal amount, String currency, UUID correlationId) {

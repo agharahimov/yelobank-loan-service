@@ -1,0 +1,43 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: mock-notification
+
+mock:
+  notification:
+    fail-rate: ${MOCK_NOTIFICATION_FAIL_RATE:0.0}
+    delay-ms: ${MOCK_NOTIFICATION_DELAY_MS:100}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    prometheus:
+      enabled: true
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: mock-notification
+      environment: development
+      service: mock-notification
+    prometheus:
+      metrics:
+        export:
+          enabled: true
+    export:
+      prometheus:
+        enabled: true
+    web:
+      server:
+        request:
+          autotime:
+            enabled: true
+    enable:
+      jvm: true
+      process: true
+      system: true

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+  
+  <springProperty scope="context" name="appName" 
+    source="spring.application.name" 
+    defaultValue="loan-processing"/>
+  
+  <!-- JSON appender for production/docker -->
+  <appender name="JSON_CONSOLE" 
+    class="ch.qos.logback.core.ConsoleAppender">
+    <encoder 
+      class="net.logstash.logback.encoder.LogstashEncoder">
+      <includeMdcKeyName>correlationId</includeMdcKeyName>
+      <customFields>
+        {"application":"${appName}","environment":"development"}
+      </customFields>
+      <fieldNames>
+        <timestamp>timestamp</timestamp>
+        <message>message</message>
+        <logger>logger</logger>
+        <level>level</level>
+        <thread>thread</thread>
+      </fieldNames>
+    </encoder>
+  </appender>
+  
+  <!-- Plain console for local development readability -->
+  <appender name="PLAIN_CONSOLE" 
+    class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%d{HH:mm:ss} [%thread] %-5level 
+        [corrId=%X{correlationId}] %logger{36} - %msg%n
+      </pattern>
+    </encoder>
+  </appender>
+  
+  <springProfile name="docker">
+    <root level="INFO">
+      <appender-ref ref="JSON_CONSOLE"/>
+    </root>
+    <logger name="az.yelobank" level="DEBUG"/>
+  </springProfile>
+  
+  <springProfile name="!docker">
+    <root level="INFO">
+      <appender-ref ref="PLAIN_CONSOLE"/>
+    </root>
+    <logger name="az.yelobank" level="DEBUG"/>
+  </springProfile>
+  
+</configuration>

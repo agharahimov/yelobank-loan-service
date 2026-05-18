@@ -6,13 +6,16 @@ spring:
     name: yelobank-api-gateway
   data:
     redis:
-      host: localhost
-      port: 6379
+      host: ${SPRING_DATA_REDIS_HOST:redis}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+  web:
+    resources:
+      add-mappings: false
   cloud:
     gateway:
       routes:
         - id: loan-processing-auth
-          uri: http://localhost:8081
+          uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
           predicates:
             - Path=/auth/**
           filters:
@@ -23,7 +26,7 @@ spring:
                 redis-rate-limiter.burstCapacity: 5
                 redis-rate-limiter.requestedTokens: 1
         - id: loan-processing-api
-          uri: http://localhost:8081
+          uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
           predicates:
             - Path=/api/v1/**
           filters:
@@ -34,9 +37,17 @@ spring:
                 redis-rate-limiter.burstCapacity: 20
                 redis-rate-limiter.requestedTokens: 1
         - id: loan-processing-actuator
-          uri: http://localhost:8081
+          uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
           predicates:
             - Path=/actuator/**
+        - id: loan-processing-swagger-ui
+          uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
+          predicates:
+            - Path=/swagger-ui/**
+        - id: loan-processing-api-docs
+          uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
+          predicates:
+            - Path=/v3/api-docs/**
 
 security:
   jwt:
@@ -47,5 +58,42 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus,metrics,env
+      base-path: /actuator
+  endpoint:
+    prometheus:
+      enabled: true
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: api-gateway
+      environment: development
+      service: api-gateway
+    distribution:
+      percentiles-histogram:
+        "http.server.requests": true
+      percentiles:
+        "http.server.requests": 0.5,0.95,0.99
+      slo:
+        "http.server.requests": 50ms,100ms,200ms,500ms
+    prometheus:
+      metrics:
+        export:
+          enabled: true
+      step: 30s
+    export:
+      prometheus:
+        enabled: true
+    web:
+      server:
+        request:
+          autotime:
+            enabled: true
+            percentiles: 0.5,0.95,0.99
+    enable:
+      jvm: true
+      process: true
+      system: true
+      cache: true
 

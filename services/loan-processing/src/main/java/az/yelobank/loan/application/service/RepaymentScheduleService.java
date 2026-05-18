@@ -1,5 +1,6 @@
 package az.yelobank.loan.application.service;
 
+import az.yelobank.loan.application.port.out.MetricsPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.InvalidLoanStateException;
 import az.yelobank.loan.domain.exception.LoanNotFoundException;
@@ -26,6 +27,7 @@ public class RepaymentScheduleService {
     private final LoanR2dbcRepository loanRepository;
     private final RepaymentScheduleR2dbcRepository scheduleRepository;
     private final AuditLogService auditLogService;
+    private final MetricsPort metricsPort;
 
     public Mono<Void> generateSchedule(UUID loanId) {
         return loanRepository.findById(loanId)
@@ -51,6 +53,7 @@ public class RepaymentScheduleService {
 
                     return scheduleRepository.saveAll(installments)
                             .then(loanRepository.save(loan))
+                            .doOnSuccess(savedLoan -> metricsPort.incrementLoanActivated())
                             .then(auditLogService.logStatusChange(
                                     loanId,
                                     LoanStatus.DISBURSED,

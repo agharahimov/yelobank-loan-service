@@ -49,7 +49,9 @@ dependencies {
 
     // Spring Boot Actuator (Monitoring)
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("io.micrometer:micrometer-registry-prometheus")
     implementation("org.springdoc:springdoc-openapi-starter-webflux-ui:2.5.0")
+    implementation("net.logstash.logback:logstash-logback-encoder:7.4")
 
     // Testing
     testImplementation("org.springframework.boot:spring-boot-starter-test")
@@ -63,6 +65,7 @@ dependencies {
     // Resilience4j (Circuit Breaker + Retry)
     implementation("io.github.resilience4j:resilience4j-spring-boot3:2.0.2")
     implementation("io.github.resilience4j:resilience4j-reactor:2.0.2")
+    implementation("io.github.resilience4j:resilience4j-micrometer:2.0.2")
 }
 
 
@@ -73,5 +76,13 @@ tasks.withType<Test> {
 tasks.withType<JavaCompile> {
     options.compilerArgs.add("-Amapstruct.defaultComponentModel=spring")
     options.compilerArgs.add("-Amapstruct.verbose=true")
+}
+
+tasks.named("bootJar") {
+    enabled = true
+}
+
+tasks.named("jar") {
+    enabled = false
 }
 

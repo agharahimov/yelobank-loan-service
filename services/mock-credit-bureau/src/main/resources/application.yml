@@ -1,9 +1,44 @@
 server:
   port: 8082
 
+spring:
+  application:
+    name: mock-credit-bureau
+
 mock:
   credit-bureau:
-    score: ""
-    delay-ms: 200
-    fail-rate: 0.0
+    score: ${MOCK_CREDIT_BUREAU_SCORE:750}
+    delay-ms: ${MOCK_CREDIT_BUREAU_DELAY_MS:200}
+    fail-rate: ${MOCK_CREDIT_BUREAU_FAIL_RATE:0.0}
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    prometheus:
+      enabled: true
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: mock-credit-bureau
+      environment: development
+      service: mock-credit-bureau
+    prometheus:
+      metrics:
+        export:
+          enabled: true
+    export:
+      prometheus:
+        enabled: true
+    web:
+      server:
+        request:
+          autotime:
+            enabled: true
+    enable:
+      jvm: true
+      process: true
+      system: true

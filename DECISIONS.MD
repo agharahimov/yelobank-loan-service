@@ -721,6 +721,243 @@ Scope: Implement Stages 1–4 (Application submission, Scoring, Offer Generation
 
 ### Biggest technical challenge in Phase 3
 
+- R2DBC/UUID handling with Persistable pattern: Without explicit `isNew()` returning true for newly-created UUID entities, Spring Data/R2DBC attempts UPDATE instead of INSERT, causing failures. Fixed by implementing `Persistable<UUID>` with transient `isNewEntity` flag.
+
+---
+
+## Phase 6 — Observability (Metrics & Logging Fixes)
+Date: 2026-05-14
+Scope: Deep audit and fix of observability stack to resolve metric inconsistencies and missing data.
+
+### Root Cause Analysis Findings
+
+**Issue 1: Metric Label Mismatch**
+- Problem: Custom counters in `MetricsConfig.java` used `tag("service", "loan-processing")` while `application.yml` set global tag `management.metrics.tags.application: loan-processing`
+- Impact: Dashboard queries using `{application='loan-processing'}` could not find metrics tagged with `service='loan-processing'`, causing "No Data" or inconsistent values
+- Fix: Removed redundant `tag("service", "loan-processing")` from `loanActivationsCounter` and `loanRejectedCounter` in `MetricsConfig.java` to use the global application tag
+
+**Issue 2: Outbox Gauge Subscription Lifecycle**
+- Problem: `Flux.interval` subscription in `outboxPendingGauge` was not stored in a field, risking garbage collection and no proper cleanup
+- Impact: Gauge might show "No Data" if subscription was garbage collected or not properly managed during bean lifecycle
+- Fix: Added `Disposable outboxGaugeSubscription` field, stored the subscription reference, and added `@PreDestroy cleanup()` method to dispose subscription when bean is destroyed
+
+### Verification Performed
+
+- Searched all `.increment()` calls in codebase: each counter is incremented only once (no duplicate increment calls)
+- Checked `prometheus.yml`: no duplicate scraping configurations (only one target per job)
+- Verified `application.yml`: `management.metrics.web.server.request.autotime.enabled: true` is set correctly for HTTP latency metrics
+- Verified `logback-spring.xml`: uses "application" label matching Loki queries, includes correlationId via LogstashEncoder
+
+### What Was Fixed
+
+1. **MetricsConfig.java**
+   - Removed `tag("service", "loan-processing")` from `loanActivationsCounter` and `loanRejectedCounter`
+   - Added `import jakarta.annotation.PreDestroy` and `import reactor.core.Disposable`
+   - Added `private Disposable outboxGaugeSubscription` field
+   - Updated `outboxPendingGauge` to store subscription in the field
+   - Added `@PreDestroy cleanup()` method to dispose subscription
+
+2. **Configuration Alignment**
+   - Verified all metrics use consistent `application=loan-processing` label
+   - Verified Loki query `{application="loan-processing"}` matches logback-spring.xml label
+   - Verified Prometheus scraping configuration has no duplicate jobs
+
+### Technical Decisions
+
+- **Global Tag Strategy**: Use `management.metrics.tags.application` in `application.yml` for all metrics instead of per-counter tags. This ensures consistency and reduces configuration drift.
+- **Subscription Lifecycle Management**: Store reactive subscriptions in Disposable fields and add `@PreDestroy` cleanup to prevent memory leaks and ensure proper shutdown.
+- **Built-in Metrics Only**: Rely on Spring Boot Actuator's built-in metrics (`http_server_requests_seconds`, `jvm_memory_used_bytes`, `hikaricp_connections`) instead of custom counters for reliability and simplicity.
+
+### What Remains
+
+- None - Phase 6 is complete
+
+---
+
+## Phase 6 — Hexagonal Architecture Refactoring for Metrics
+Date: 2026-05-18
+Scope: Refactor metrics collection to comply with hexagonal architecture principles defined in MASTER_PLAN.md.
+
+### Architectural Violation Identified
+
+**Problem:** Direct Micrometer Counter injection into application services violated hexagonal architecture principles.
+
+**Violation Details:**
+- Application services (`LoanApplicationService`, `FinalApprovalService`, `KycOrchestrationService`, `CreditScoringService`, `RepaymentScheduleService`, `DisbursementConsumer`) directly injected `Counter` beans from Micrometer
+- This coupled application layer to infrastructure implementation (Micrometer library)
+- MASTER_PLAN.md Section 7 states: "Hexagonal Architecture - Separation of domain from infrastructure"
+- Domain layer must have ZERO Spring/framework imports
+- Application layer should depend on ports (interfaces), not concrete infrastructure implementations
+
+### Solution Implemented
+
+**1. Created MetricsPort Interface**
+- File: `services/loan-processing/src/main/java/az/yelobank/loan/application/port/out/MetricsPort.java`
+- Defines methods for all business metrics:
+  - `incrementLoanApplicationsReceived()`
+  - `incrementLoanApproved()`
+  - `incrementLoanRejected()`
+  - `incrementLoanActivated()`
+  - `incrementKycPassed()`
+  - `incrementKycFailed()`
+  - `incrementDisbursementSuccess()`
+  - `incrementDisbursementFailure()`
+  - `incrementDisbursementRetry()`
+- Lives in `application/port/out/` as an outbound port
+
+**2. Created PrometheusMetricsAdapter**
+- File: `services/loan-processing/src/main/java/az/yelobank/loan/infrastructure/metrics/PrometheusMetricsAdapter.java`
+- Implements `MetricsPort` using Micrometer Counter
+- Lives in `infrastructure/metrics/` where infrastructure concerns belong
+- Injects all Counter beans via `@Qualifier` and delegates to them
+- Marked as `@Component` for Spring dependency injection
+
+**3. Refactored All Application Services**
+Replaced direct Counter injection with MetricsPort injection:
+- `LoanApplicationService` - uses `metricsPort.incrementLoanApplicationsReceived()`
+- `FinalApprovalService` - uses `metricsPort.incrementLoanApproved()`
+- `KycOrchestrationService` - uses `metricsPort.incrementKycPassed()` / `incrementKycFailed()`
+- `CreditScoringService` - uses `metricsPort.incrementLoanRejected()`
+- `RepaymentScheduleService` - uses `metricsPort.incrementLoanActivated()`
+- `DisbursementConsumer` - uses `metricsPort.incrementDisbursementSuccess()` / `incrementDisbursementFailure()`
+
+**4. Removed Direct Micrometer Imports**
+Removed `import io.micrometer.core.instrument.Counter` and `@Qualifier` from all application services.
+Removed direct Counter field declarations.
+
+### Verification Performed
+
+- Domain layer verified to have ZERO Spring imports ✓
+- Application layer now depends only on ports (interfaces) ✓
+- Infrastructure layer implements ports with concrete technologies ✓
+- Build successful: `./gradlew :services:loan-processing:bootJar` ✓
+- Docker image rebuilt successfully ✓
+- Service restarted and healthy ✓
+- Metrics exposed correctly at `/actuator/prometheus` ✓
+
+### Architecture Compliance
+
+**Before (Violating Hexagonal):**
+```
+Application Service → Counter (Micrometer Infrastructure)
+```
+
+**After (Hexagonal Compliant):**
+```
+Application Service → MetricsPort (Interface)
+                           ↑
+                           │ implements
+                           │
+Infrastructure → PrometheusMetricsAdapter → Counter (Micrometer)
+```
+
+### Technical Decision
+
+**Why this matters:**
+- MASTER_PLAN.md explicitly requires hexagonal architecture for loan-processing service
+- Domain layer must be pure Java with no framework dependencies
+- Application layer orchestrates domain through ports
+- Infrastructure layer implements ports with concrete technologies
+- This separation enables easy swapping of metrics implementation (e.g., from Prometheus to Datadog) without changing application logic
+
+### Phase 6 Completion Status
+
+Phase 6 checklist from MASTER_PLAN.md:
+- [x] Prometheus metrics (custom + actuator) - Fixed label mismatch, refactored to hexagonal architecture
+- [x] Grafana dashboard - Fixed queries to use correct labels
+- [x] Loki log aggregation - Configured with correlation ID tracing
+- [x] Correlation IDs in all logs - Implemented via LogstashEncoder
+
+**Phase 6 is now complete.**
+
+---
+
+## Phase 6 — Grafana Dashboard Implementation
+Date: 2026-05-18
+Scope: Document the actual Grafana dashboard structure implemented in yelobank-dashboard.json.
+
+### Dashboard Structure
+
+**File**: `monitoring/grafana/dashboards/yelobank-dashboard.json`
+
+**Dashboard Metadata:**
+- Title: "YeloBank Loan Processing - Observability Dashboard"
+- UID: `yelobank-ops-001`
+- Tags: yelobank, loan-processing, reactive
+- Refresh: 30s
+- Time range: Last 1 hour
+- Schema version: 38
+
+### Actual Sections and Panels
+
+**SECTION 1 — System Health (3 panels)**
+- Panel 2: Service Health Status (stat) - UP count for loan-processing and api-gateway
+- Panel 3: JVM Heap Memory (timeseries) - used vs max memory
+- Panel 4: CPU Usage (timeseries) - process_cpu_usage * 100
+
+**SECTION 2 — Reactive Metrics (5 panels)**
+- Panel 6: Request Throughput RPS (timeseries) - rate of http_server_requests_seconds_count
+- Panel 7: HTTP Latency p95 (timeseries) - histogram_quantile 0.95
+- Panel 8: Concurrent Requests (timeseries) - http_server_requests_active_seconds_active_count
+- Panel 9: Event Processing Rate (timeseries) - rate of spring_kafka_listener_seconds_count
+- Panel 10: WebFlux Threads (timeseries) - jvm_threads_live_threads
+
+**SECTION 3 — Business Metrics (4 panels)**
+- Panel 12: Total Loan Applications (stat) - yelobank_loans_applications_received_total
+- Panel 13: Loan Status Distribution (bargauge) - activated, rejected, approved
+- Panel 14: KYC Pass Rate (gauge with thresholds) - passed / (passed + failed + 1) * 100
+- Panel 15: Disbursement Success (stat) - yelobank_disbursement_success_total
+
+**SECTION 4 — Messaging (3 panels)**
+- Panel 17: Outbox Pending Events (gauge with thresholds) - yelobank_outbox_pending
+- Panel 18: Kafka Producer Rate (timeseries) - rate of spring_kafka_template_seconds_count
+- Panel 19: Repository Operation Duration (timeseries) - spring_data_repository_invocations_seconds
+
+### Dashboard Design Decisions
+
+**Simplified Structure:**
+- Dashboard has 4 sections instead of originally planned 6
+- Focused on essential metrics for observability without complexity
+- Total of 15 data panels (excluding row headers)
+
+**Metric Selection:**
+- System Health: Core infrastructure health (service status, JVM, CPU)
+- Reactive Metrics: WebFlux-specific metrics (throughput, latency, concurrency)
+- Business Metrics: Loan flow KPIs (applications, status, KYC, disbursement)
+- Messaging: Event-driven system metrics (outbox, Kafka, repository)
+
+**Panel Types:**
+- stat: For single cumulative values (total applications, disbursement success)
+- timeseries: For rate-over-time metrics (throughput, latency, threads)
+- bargauge: For multi-value distribution (loan status)
+- gauge: For percentage/ratio metrics with thresholds (KYC pass rate, outbox pending)
+
+### Query Patterns
+
+**Stat Panels (cumulative totals):**
+- Direct sum: `sum(yelobank_loans_applications_received_total)`
+- No rate() or increase() needed for cumulative counters
+
+**Timeseries Panels (rate over time):**
+- Rate calculation: `sum(rate(metric[1m]))` or `sum(rate(metric[5m]))`
+- Histogram quantile: `histogram_quantile(0.95, sum(rate(bucket[5m])) by (le))`
+
+**Gauge Panels (ratios with safety):**
+- Division by zero protection: `(a / (a + b + 1)) * 100`
+- Thresholds for visual alerts (green/yellow/red)
+
+### Differences from Original Plan
+
+Originally planned 6 sections including:
+- Reliability Engineering (circuit breaker states, retry counts)
+- Logging & Traceability (Loki log panels)
+
+Actual implementation simplified to 4 sections:
+- Reliability metrics can be inferred from HTTP latency and error rates
+- Logging panels omitted as Loki is accessible separately for log investigation
+- Focus on actionable metrics for operations and business monitoring
+
+
 The most significant challenge was aligning reactive persistence semantics with domain-generated UUIDs and the R2DBC/Spring Data lifecycle. Because we generate UUIDs in-app, Spring Data cannot rely on a null primary key to detect new entities. This required implementing the `Persistable` pattern and carefully applying it at the adapter layer to force INSERT semantics for new entities. Additionally, reactive APIs require special care around nulls (Reactor forbids onNext(null)), so MapStruct mappings needed defensive handling (adapters convert mapper results via `Mono.justOrEmpty(...)`). Both of these issues caused runtime failures (500s, TransientDataAccessResourceException) that were non-obvious until reproduced end-to-end.
 
 ---
@@ -864,5 +1101,20 @@ Scope: Record the completed Phase 5 disbursement, repayment, failure compensatio
 - `OpenApiConfig` defines an HTTP bearer JWT security scheme so the Swagger `Authorize` button can be used for protected endpoints.
 - `AuthController`, `LoanController`, and `AdminController` are documented with OpenAPI tags and operations.
 - The KYC multipart endpoint is documented with a WebFlux multipart schema so Swagger UI renders file chooser controls for `selfie`, `document_front`, and `document_back`.
+
+### Structured JSON logging decision
+- JSON logging was chosen over plain text: Loki indexes log labels efficiently; structured JSON allows LogQL queries by field (loanId, action, correlationId) without full-text scanning.
+- `logstash-logback-encoder` (version 7.4) is used as the industry standard for Spring Boot JSON logging; it outputs Logstash-compatible JSON that Loki/Grafana understands natively.
+- `logback-spring.xml` configures two appenders:
+  - `JSON_CONSOLE` with `LogstashEncoder` for Docker profile: includes MDC correlationId, custom service and environment fields, and normalized field names (timestamp, message, logger, level, thread).
+  - `PLAIN_CONSOLE` with pattern layout for non-Docker profiles: human-readable format with `[corrId=%X{correlationId}]` for local development.
+- Spring profile `docker` activates JSON appender; plain text remains for local development readability.
+- `application.yml` sets `spring.application.name=loan-processing` and `spring.profiles.active=${SPRING_PROFILES_ACTIVE:default}`.
+- Key services use structured log statements with key=value pairs (action=..., loanId=..., correlationId=...) for Loki filtering:
+  - `DisbursementConsumer`: action=kafka_event_received, action=disbursement_success, action=disbursement_failed, action=notification_failed
+  - `KycOrchestrationService`: action=kyc_completed with result=PASSED/FAILED and score
+  - `LoanApplicationService`: action=loan_submitted, action=loan_application_cached
+  - `OutboxRelayScheduler`: action=outbox_published, action=outbox_publish_failed
+- `promtail-config.yml` uses Docker service discovery to scrape container logs from `/var/lib/docker/containers/*/*-json.log` and relabels with service labels.
 
 

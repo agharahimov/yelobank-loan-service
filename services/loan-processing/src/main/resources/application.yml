@@ -1,17 +1,19 @@
 spring:
   application:
-    name: yelobank-loan-processing
+    name: loan-processing
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:default}
 
   data:
     redis:
-      host: localhost
-      port: 6379
+      host: ${SPRING_DATA_REDIS_HOST:redis}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
 
   kafka:
-    bootstrap-servers: localhost:9092
+    bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
 
   r2dbc:
-    url: r2dbc:postgresql://localhost:5432/yelobank
+    url: ${SPRING_R2DBC_URL:r2dbc:postgresql://postgres:5432/yelobank}
     username: postgres
     password: postgres
     pool:
@@ -22,7 +24,7 @@ spring:
 
   flyway:
     enabled: true
-    url: jdbc:postgresql://localhost:5432/yelobank
+    url: ${SPRING_FLYWAY_URL:jdbc:postgresql://postgres:5432/yelobank}
     user: postgres
     password: postgres
     locations: classpath:db/migration
@@ -42,25 +44,124 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,metrics,prometheus
+        include: health,info,prometheus,metrics,env,configprops
+      base-path: /actuator
   endpoint:
+    prometheus:
+      enabled: true
     health:
       show-details: always
-  prometheus:
+      show-components: always
     metrics:
-      export:
+      enabled: true
+  metrics:
+    tags:
+      application: loan-processing
+      environment: development
+      service: loan-processing
+    distribution:
+      percentiles-histogram:
+        "http.server.requests": true
+        "http.client.requests": true
+      percentiles:
+        "http.server.requests": 0.5,0.95,0.99
+        "http.client.requests": 0.5,0.95,0.99
+      slo:
+        "http.server.requests": 100ms,200ms,500ms,1s,2s
+    prometheus:
+      metrics:
+        export:
+          enabled: true
+      step: 30s
+    export:
+      prometheus:
         enabled: true
+    web:
+      server:
+        request:
+          autotime:
+            enabled: true
+            percentiles: 0.5,0.95,0.99
+    enable:
+      jvm: true
+      process: true
+      hikaricp: true
+      kafka: true
+      logback: true
+      system: true
+      tomcat: false
+      cache: true
+  tracing:
+    sampling:
+      probability: 1.0
+
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        registerHealthIndicator: true
+        slidingWindowSize: 10
+        minimumNumberOfCalls: 5
+        permittedNumberOfCallsInHalfOpenState: 3
+        automaticTransitionFromOpenToHalfOpenEnabled: true
+        waitDurationInOpenState: 5s
+        failureRateThreshold: 50
+        slowCallRateThreshold: 100
+        slowCallDurationThreshold: 2s
+        recordExceptions:
+          - java.lang.Exception
+        ignoreExceptions:
+          - java.lang.IllegalArgumentException
+    instances:
+      creditBureauCircuitBreaker:
+        baseConfig: default
+      kycServiceCircuitBreaker:
+        baseConfig: default
+      coreBankingCircuitBreaker:
+        baseConfig: default
+  retry:
+    configs:
+      default:
+        maxAttempts: 3
+        waitDuration: 1s
+        retryExceptions:
+          - java.lang.Exception
+        ignoreExceptions:
+          - java.lang.IllegalArgumentException
+    instances:
+      creditBureauRetry:
+        baseConfig: default
+      kycServiceRetry:
+        baseConfig: default
+      coreBankingRetry:
+        baseConfig: default
+  timelimiter:
+    configs:
+      default:
+        timeoutDuration: 3s
+        cancelRunningFuture: true
+    instances:
+      creditBureauLimiter:
+        baseConfig: default
+      kycServiceLimiter:
+        baseConfig: default
+      coreBankingLimiter:
+        baseConfig: default
 
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
+    operations-sorter: alpha
+    tags-sorter: alpha
+  api-docs:
+    path: /v3/api-docs
 
 logging:
   level:
     root: INFO
     az.yelobank: DEBUG
   pattern:
-    console: "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"
+    console: "%d{HH:mm:ss.SSS} [%thread] [%X{correlationId:-}] %-5level %logger{36} - %msg%n"
 
 security:
   jwt:
@@ -70,9 +171,13 @@ security:
 
 mock:
   credit-bureau:
-    url: http://localhost:8082
+    url: ${MOCK_CREDIT_BUREAU_URL:http://mock-credit-bureau:8082}
 
 kyc:
   service:
-    url: ${KYC_SERVICE_URL:http://localhost:8084}
+    url: ${KYC_SERVICE_URL:http://mock-kyc-service:8084}
+
+core-banking:
+  service:
+    url: ${CBS_SERVICE_URL:http://mock-core-banking:8083}
 

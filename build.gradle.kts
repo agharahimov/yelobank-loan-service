@@ -27,12 +27,20 @@ subprojects {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    tasks.named("bootJar") {
-        enabled = false
-    }
-
-    if (path == ":services") {
+    // Disable bootJar and bootRun for the services parent project
+    if (project.name == "services") {
         tasks.named("bootJar") {
+            enabled = false
+        }
+        tasks.named("bootRun") {
+            enabled = false
+        }
+    } else {
+        // Enable bootJar for actual service modules
+        tasks.named("bootJar") {
+            enabled = true
+        }
+        tasks.named("jar") {
             enabled = false
         }
     }

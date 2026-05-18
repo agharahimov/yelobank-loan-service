@@ -31,3 +31,11 @@ tasks.withType<Test> {
     useJUnitPlatform()
 }
 
+tasks.named("bootJar") {
+    enabled = true
+}
+
+tasks.named("jar") {
+    enabled = false
+}
+

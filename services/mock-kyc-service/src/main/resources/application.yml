@@ -1,6 +1,42 @@
 server:
   port: 8084
 
+spring:
+  application:
+    name: mock-kyc-service
+
 mock:
   kyc:
     scenario: ${MOCK_KYC_SCENARIO:PASS}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    prometheus:
+      enabled: true
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: mock-kyc-service
+      environment: development
+      service: mock-kyc-service
+    prometheus:
+      metrics:
+        export:
+          enabled: true
+    export:
+      prometheus:
+        enabled: true
+    web:
+      server:
+        request:
+          autotime:
+            enabled: true
+    enable:
+      jvm: true
+      process: true
+      system: true

@@ -1,8 +1,7 @@
 FROM eclipse-temurin:17-jdk
 
-WORKDIR /workspace
-COPY . .
-RUN chmod +x ./gradlew
+WORKDIR /app
+COPY services/mock-kyc-service/build/libs/*.jar app.jar
 
 EXPOSE 8084
-ENTRYPOINT ["./gradlew", ":services:mock-kyc-service:bootRun", "--no-daemon"]
+ENTRYPOINT ["java", "-jar", "app.jar"]

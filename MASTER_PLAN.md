@@ -730,10 +730,12 @@ subprojects {
 **Phase 5 summary:** Disbursement and repayment are complete. Manual KYC review, customer document signing, final approval, transactional outbox, Kafka relay, mock Core Banking, CBS integration with Resilience4j, failure compensation, repayment schedule generation, and Swagger/OpenAPI documentation are implemented. Approved loans are published through the outbox to Kafka topic `loan-approvals`, consumed by `DisbursementConsumer`, disbursed through the mock CBS, transitioned to `DISBURSED`, given repayment installments with the reducing-balance method, then moved to `ACTIVE`. Failed CBS calls transition loans to `DISBURSED_FAILED` and write audit entries for manual intervention.
 
 ### Phase 6 — Observability (Week 3)
-- [ ] Prometheus metrics (custom + actuator)
-- [ ] Grafana dashboard
-- [ ] Loki log aggregation
-- [ ] Correlation IDs in all logs
+- [x] Prometheus metrics (custom + actuator)
+- [x] Grafana dashboard
+- [x] Loki log aggregation
+- [x] Correlation IDs in all logs
+
+**Phase 6 summary:** Complete observability stack implemented with Prometheus metrics, Loki log aggregation, Grafana dashboard, and end-to-end correlation ID tracing. Custom business metrics were refactored to comply with hexagonal architecture principles by introducing a MetricsPort interface and PrometheusMetricsAdapter in the infrastructure layer. All application services now depend on the port interface rather than direct Micrometer Counter injection, ensuring proper separation of concerns. Domain layer verified to have ZERO Spring imports. Grafana dashboard queries fixed to use correct labels matching the actual environment.
 
 ### Phase 7 — Testing (Week 3-4)
 - [ ] Unit tests (JUnit 5 + Mockito)

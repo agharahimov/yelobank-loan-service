@@ -4,3 +4,40 @@ server:
 spring:
   application:
     name: mock-core-banking
+
+mock:
+  cbs:
+    fail: ${MOCK_CBS_FAIL:false}
+    delay-ms: ${MOCK_DELAY_MS:300}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    prometheus:
+      enabled: true
+    health:
+      show-details: always
+  metrics:
+    tags:
+      application: mock-core-banking
+      environment: development
+      service: mock-core-banking
+    prometheus:
+      metrics:
+        export:
+          enabled: true
+    export:
+      prometheus:
+        enabled: true
+    web:
+      server:
+        request:
+          autotime:
+            enabled: true
+    enable:
+      jvm: true
+      process: true
+      system: true

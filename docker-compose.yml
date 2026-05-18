@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
       POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
-      TZ: UTC
+      TZ: "UTC"
     ports:
       - "5432:5432"
     volumes:
@@ -51,14 +51,14 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      TZ: UTC
+      TZ: "UTC"
     ports:
       - "9092:9092"
     volumes:
@@ -104,12 +104,14 @@ services:
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_SERVER_ROOT_URL: http://localhost:3000
       GF_PATHS_PROVISIONING: /etc/grafana/provisioning
-      TZ: UTC
+      TZ: "UTC"
     ports:
       - "3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
     networks:
       - yelobank-net
     depends_on:
@@ -173,7 +175,7 @@ services:
     restart: unless-stopped
     environment:
       MOCK_KYC_SCENARIO: ${MOCK_KYC_SCENARIO:-PASS}
-      TZ: UTC
+      TZ: "UTC"
     ports:
       - "8084:8084"
     networks:
@@ -186,12 +188,110 @@ services:
     container_name: yelobank-mock-core-banking
     restart: unless-stopped
     environment:
-      - MOCK_CBS_FAIL=false
-      - MOCK_DELAY_MS=300
+      MOCK_CBS_FAIL: "false"
+      MOCK_DELAY_MS: 300
+      TZ: "UTC"
     ports:
       - "8083:8083"
     networks:
       - yelobank-net
+
+  mock-credit-bureau:
+    build:
+      context: .
+      dockerfile: services/mock-credit-bureau/Dockerfile
+    container_name: yelobank-mock-credit-bureau
+    restart: unless-stopped
+    environment:
+      MOCK_CREDIT_BUREAU_SCORE: 750
+      MOCK_CREDIT_BUREAU_DELAY_MS: 200
+      MOCK_CREDIT_BUREAU_FAIL_RATE: 0.0
+      TZ: "UTC"
+    ports:
+      - "8082:8082"
+    networks:
+      - yelobank-net
+
+  mock-notification:
+    build:
+      context: .
+      dockerfile: services/mock-notification/Dockerfile
+    container_name: yelobank-mock-notification
+    restart: unless-stopped
+    environment:
+      MOCK_NOTIFICATION_FAIL_RATE: 0.0
+      MOCK_NOTIFICATION_DELAY_MS: 100
+      TZ: "UTC"
+    ports:
+      - "8085:8085"
+    networks:
+      - yelobank-net
+
+  api-gateway:
+    build:
+      context: .
+      dockerfile: services/api-gateway/Dockerfile
+    container_name: yelobank-api-gateway
+    restart: unless-stopped
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      JWT_SECRET: "change-me-to-a-very-long-secret-key-at-least-32-bytes"
+      TZ: "UTC"
+    ports:
+      - "8080:8080"
+    networks:
+      - yelobank-net
+    depends_on:
+      redis:
+        condition: service_healthy
+      loan-processing:
+        condition: service_started
+
+  loan-processing:
+    build:
+      context: .
+      dockerfile: services/loan-processing/Dockerfile
+    container_name: yelobank-loan-processing
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8081/actuator/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    environment:
+      SPRING_PROFILES_ACTIVE: docker
+      SPRING_R2DBC_URL: r2dbc:postgresql://postgres:5432/yelobank
+      SPRING_FLYWAY_URL: jdbc:postgresql://postgres:5432/yelobank
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      MOCK_CREDIT_BUREAU_URL: http://mock-credit-bureau:8082
+      KYC_SERVICE_URL: http://mock-kyc-service:8084
+      CBS_SERVICE_URL: http://mock-core-banking:8083
+      JWT_SECRET: "change-me-to-a-very-long-secret-key-at-least-32-bytes"
+      TZ: "UTC"
+    ports:
+      - "8081:8081"
+    networks:
+      - yelobank-net
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      mock-credit-bureau:
+        condition: service_started
+      mock-kyc-service:
+        condition: service_started
+      mock-core-banking:
+        condition: service_started
+      mock-notification:
+        condition: service_started
 
 volumes:
   postgres_data:
@@ -205,4 +305,3 @@ volumes:
 networks:
   yelobank-net:
     driver: bridge
-

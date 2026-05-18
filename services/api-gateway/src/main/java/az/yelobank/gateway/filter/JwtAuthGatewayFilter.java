@@ -22,7 +22,9 @@ public class JwtAuthGatewayFilter implements GlobalFilter, Ordered {
 
     private static final List<String> PUBLIC_PATH_PREFIXES = List.of(
             "/auth/",
-            "/actuator/"
+            "/actuator/",
+            "/swagger-ui",
+            "/v3/api-docs"
     );
 
     private final SecretKey signingKey;

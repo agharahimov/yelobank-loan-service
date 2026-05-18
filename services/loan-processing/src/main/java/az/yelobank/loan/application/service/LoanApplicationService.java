@@ -3,8 +3,10 @@ package az.yelobank.loan.application.service;
 import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.IdempotencyPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.MetricsPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.model.Loan;
+import az.yelobank.loan.util.CorrelationIdHelper;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -30,6 +32,7 @@ public class LoanApplicationService {
     private final EventPublisherPort eventPublisher;
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
+    private final MetricsPort metricsPort;
 
     /**
      * Submit a new loan application with idempotency key.
@@ -42,7 +45,7 @@ public class LoanApplicationService {
                 .flatMap(cachedJson -> {
                     try {
                         LoanResponse cachedResponse = objectMapper.readValue(cachedJson, LoanResponse.class);
-                        log.info("Returning cached loan application for customer: {}", customerId);
+                        log.info("action=loan_application_cached customerId={}", customerId);
                         return Mono.just(cachedResponse);
                     } catch (Exception e) {
                         log.error("Failed to deserialize cached response", e);
@@ -56,22 +59,26 @@ public class LoanApplicationService {
      * Create a new loan, save it, and publish event.
      */
     private Mono<LoanResponse> createNewLoan(UUID customerId, UUID idempotencyKey, LoanApplicationRequest request) {
-        log.info("Creating new loan application for customer: {}", customerId);
+        log.info("action=loan_application_started customerId={} amount={} termMonths={}", customerId, request.getAmount(), request.getTermMonths());
 
-        // Create domain object
-        Loan loan = Loan.builder()
-                .id(UUID.randomUUID())
-                .customerId(customerId)
-                .amount(request.getAmount())
-                .termMonths(request.getTermMonths())
-                .purpose(request.getPurpose())
-                .status(LoanStatus.PENDING)
-                .correlationId(idempotencyKey)
-                .createdAt(LocalDateTime.now())
-                .updatedAt(LocalDateTime.now())
-                .build();
+        return CorrelationIdHelper.getCorrelationId()
+                .map(UUID::fromString)
+                .flatMap(correlationId -> {
+                    // Create domain object
+                    Loan loan = Loan.builder()
+                            .id(UUID.randomUUID())
+                            .customerId(customerId)
+                            .amount(request.getAmount())
+                            .termMonths(request.getTermMonths())
+                            .purpose(request.getPurpose())
+                            .status(LoanStatus.PENDING)
+                            .correlationId(correlationId)
+                            .createdAt(LocalDateTime.now())
+                            .updatedAt(LocalDateTime.now())
+                            .build();
 
-        return loanRepository.save(loan)
+                    return loanRepository.save(loan);
+                })
                 .flatMap(savedLoan -> {
                     LoanResponse response = mapToResponse(savedLoan);
 
@@ -90,7 +97,8 @@ public class LoanApplicationService {
                                     customerId.toString()))
                             .then(Mono.just(response));
                 })
-                .doOnSuccess(response -> log.info("Loan application created with ID: {}", response.getId()));
+                .doOnSuccess(response -> metricsPort.incrementLoanApplicationsReceived())
+                .doOnSuccess(response -> log.info("action=loan_submitted loanId={} customerId={} amount={} correlationId={}", response.getId(), response.getCustomerId(), response.getAmount(), response.getCorrelationId()));
     }
 
     /**

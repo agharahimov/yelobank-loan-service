@@ -1,12 +1,16 @@
 package az.yelobank.loan.infrastructure.messaging.consumer;
 
 import az.yelobank.loan.application.service.CreditScoringService;
+import az.yelobank.loan.infrastructure.web.CorrelationIdFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.header.Header;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -28,7 +32,9 @@ public class LoanScoringConsumer {
             groupId = "credit-scoring-group",
             containerFactory = "kafkaListenerContainerFactory"
     )
-    public void consumeLoanApplication(String message) {
+    public void consumeLoanApplication(ConsumerRecord<String, String> record) {
+        String message = record.value();
+        String correlationId = extractCorrelationId(record);
         log.info("[Stage 2] Received LoanApplicationReceived event on topic loan-applications: {}", message);
 
         try {
@@ -44,6 +50,7 @@ public class LoanScoringConsumer {
             log.info("[Stage 2] Triggering credit scoring for loanId={} using FIN code={}", loanId, finCode);
 
             creditScoringService.processCreditScoring(UUID.fromString(loanId), finCode)
+                    .contextWrite(ctx -> ctx.put(CorrelationIdFilter.CORRELATION_ID_KEY, correlationId))
                     .doOnSuccess(loan -> log.info("[Stage 2] Credit scoring completed for loanId={} status={} score={}",
                             loan.getId(), loan.getStatus(), loan.getCreditScore()))
                     .doOnError(error -> log.error("[Stage 2] Failed to process credit scoring for loan: {}", loanId, error))
@@ -54,5 +61,12 @@ public class LoanScoringConsumer {
         }
     }
 
+    private String extractCorrelationId(ConsumerRecord<String, String> record) {
+        Header header = record.headers().lastHeader(CorrelationIdFilter.CORRELATION_HEADER);
+        if (header == null || header.value() == null) {
+            return UUID.randomUUID().toString();
+        }
+        return new String(header.value(), StandardCharsets.UTF_8);
+    }
 }
 

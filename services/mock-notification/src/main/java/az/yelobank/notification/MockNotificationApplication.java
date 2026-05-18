@@ -1,13 +1,12 @@
-package com.agasi.yelobankloanservice;
+package az.yelobank.notification;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
 @SpringBootApplication
-public class YelobankLoanServiceApplication {
+public class MockNotificationApplication {
 
     public static void main(String[] args) {
-        SpringApplication.run(YelobankLoanServiceApplication.class, args);
+        SpringApplication.run(MockNotificationApplication.class, args);
     }
-
 }

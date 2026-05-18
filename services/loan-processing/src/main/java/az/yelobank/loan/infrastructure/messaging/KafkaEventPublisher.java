@@ -1,13 +1,17 @@
 package az.yelobank.loan.infrastructure.messaging;
 
 import az.yelobank.loan.application.port.out.EventPublisherPort;
+import az.yelobank.loan.infrastructure.web.CorrelationIdFilter;
+import az.yelobank.loan.util.CorrelationIdHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.springframework.kafka.core.reactive.ReactiveKafkaProducerTemplate;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
 
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -35,10 +39,9 @@ public class KafkaEventPublisher implements EventPublisherPort {
         event.put("timestamp", System.currentTimeMillis());
 
         String payload = toJson(event);
-        return kafkaTemplate.send(TOPIC_LOAN_APPLICATIONS, loanId, payload)
+        return sendWithCorrelationId(TOPIC_LOAN_APPLICATIONS, loanId, payload)
                 .doOnSuccess(result -> log.info("Published LOAN_APPLICATION_RECEIVED event for loan: {}", loanId))
-                .doOnError(error -> log.error("Failed to publish LOAN_APPLICATION_RECEIVED event for loan: {}", loanId, error))
-                .then();
+                .doOnError(error -> log.error("Failed to publish LOAN_APPLICATION_RECEIVED event for loan: {}", loanId, error));
     }
 
     @Override
@@ -50,10 +53,9 @@ public class KafkaEventPublisher implements EventPublisherPort {
         event.put("timestamp", System.currentTimeMillis());
 
         String payload = toJson(event);
-        return kafkaTemplate.send(TOPIC_SCORING_RESULTS, loanId, payload)
+        return sendWithCorrelationId(TOPIC_SCORING_RESULTS, loanId, payload)
                 .doOnSuccess(result -> log.info("Published LOAN_SCORING_COMPLETED event for loan: {}", loanId))
-                .doOnError(error -> log.error("Failed to publish LOAN_SCORING_COMPLETED event for loan: {}", loanId, error))
-                .then();
+                .doOnError(error -> log.error("Failed to publish LOAN_SCORING_COMPLETED event for loan: {}", loanId, error));
     }
 
     @Override
@@ -65,9 +67,21 @@ public class KafkaEventPublisher implements EventPublisherPort {
         event.put("timestamp", System.currentTimeMillis());
 
         String payload = toJson(event);
-        return kafkaTemplate.send(TOPIC_LOAN_OFFERS, loanId, payload)
+        return sendWithCorrelationId(TOPIC_LOAN_OFFERS, loanId, payload)
                 .doOnSuccess(result -> log.info("Published LOAN_OFFER_GENERATED event for loan: {}", loanId))
-                .doOnError(error -> log.error("Failed to publish LOAN_OFFER_GENERATED event for loan: {}", loanId, error))
+                .doOnError(error -> log.error("Failed to publish LOAN_OFFER_GENERATED event for loan: {}", loanId, error));
+    }
+
+    private Mono<Void> sendWithCorrelationId(String topic, String key, String payload) {
+        return CorrelationIdHelper.getCorrelationId()
+                .flatMap(correlationId -> {
+                    ProducerRecord<String, String> record = new ProducerRecord<>(topic, key, payload);
+                    record.headers().add(
+                            CorrelationIdFilter.CORRELATION_HEADER,
+                            correlationId.getBytes(StandardCharsets.UTF_8)
+                    );
+                    return kafkaTemplate.send(record);
+                })
                 .then();
     }
 

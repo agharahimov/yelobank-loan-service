@@ -2,6 +2,7 @@ package az.yelobank.loan.application.service;
 
 import az.yelobank.loan.application.port.out.KycServicePort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.MetricsPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.model.Loan;
@@ -11,6 +12,7 @@ import az.yelobank.loan.infrastructure.persistence.repository.CustomerR2dbcRepos
 import az.yelobank.loan.infrastructure.persistence.repository.KycVerificationR2dbcRepository;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.http.codec.multipart.FilePart;
@@ -19,6 +21,7 @@ import reactor.core.publisher.Mono;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class KycOrchestrationService {
@@ -30,6 +33,7 @@ public class KycOrchestrationService {
     private final KycVerificationR2dbcRepository kycVerificationRepository;
     private final KycServicePort kycServicePort;
     private final AuditLogService auditLogService;
+    private final MetricsPort metricsPort;
 
     public Mono<LoanResponse> processKyc(UUID loanId,
                                          UUID customerId,
@@ -86,6 +90,9 @@ public class KycOrchestrationService {
                         .thenReturn(updatedLoan))
                 .flatMap(updatedLoan -> {
                     if (score >= KYC_THRESHOLD) {
+                        metricsPort.incrementKycPassed();
+                        log.info("action=kyc_completed loanId={} result=PASSED score={} correlationId={}",
+                                updatedLoan.getId(), score, updatedLoan.getCorrelationId());
                         return Mono.just(updatedLoan);
                     }
 
@@ -94,6 +101,11 @@ public class KycOrchestrationService {
                     updatedLoan.setUpdatedAt(LocalDateTime.now());
 
                     return loanRepository.update(updatedLoan)
+                            .doOnSuccess(manualReviewLoan -> {
+                                metricsPort.incrementKycFailed();
+                                log.info("action=kyc_completed loanId={} result=FAILED score={} correlationId={}",
+                                        manualReviewLoan.getId(), score, manualReviewLoan.getCorrelationId());
+                            })
                             .flatMap(manualReviewLoan -> auditLogService.logStatusChange(
                                     manualReviewLoan.getId(),
                                     failedStatus,

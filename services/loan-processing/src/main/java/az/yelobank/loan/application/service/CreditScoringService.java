@@ -3,6 +3,7 @@ package az.yelobank.loan.application.service;
 import az.yelobank.loan.application.port.out.CreditBureauPort;
 import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.MetricsPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.web.dto.response.CreditScoreResponse;
@@ -27,6 +28,7 @@ public class CreditScoringService {
     private final LoanRepositoryPort loanRepository;
     private final EventPublisherPort eventPublisher;
     private final AuditLogService auditLogService;
+    private final MetricsPort metricsPort;
 
     /**
      * Process credit scoring for a loan.
@@ -59,6 +61,11 @@ public class CreditScoringService {
         }
 
         return loanRepository.update(loan)
+                .doOnSuccess(updatedLoan -> {
+                    if (updatedLoan.getStatus() == LoanStatus.REJECTED) {
+                        metricsPort.incrementLoanRejected();
+                    }
+                })
                 .flatMap(updatedLoan -> auditLogService.logStatusChange(
                                 updatedLoan.getId(),
                                 previousStatus,

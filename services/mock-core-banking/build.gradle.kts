@@ -14,6 +14,7 @@ java {
 dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webflux")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
+    implementation("io.micrometer:micrometer-registry-prometheus")
 
     compileOnly("org.projectlombok:lombok")
     annotationProcessor("org.projectlombok:lombok")
@@ -28,4 +29,8 @@ tasks.withType<Test> {
 
 tasks.named("bootJar") {
     enabled = true
+}
+
+tasks.named("jar") {
+    enabled = false
 }
