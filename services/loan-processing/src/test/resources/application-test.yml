@@ -1,0 +1,69 @@
+spring:
+  application:
+    name: loan-processing-test
+
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      enabled: false
+    producer:
+      enabled: false
+
+  r2dbc:
+    url: r2dbc:h2:mem:///testdb
+    username: sa
+    password:
+    pool:
+      initial-size: 2
+      max-size: 5
+
+  flyway:
+    enabled: false
+
+  main:
+    allow-bean-definition-overriding: true
+
+server:
+  port: 0
+
+management:
+  metrics:
+    export:
+      prometheus:
+        enabled: false
+
+resilience4j:
+  circuitbreaker:
+    configs:
+      default:
+        registerHealthIndicator: false
+
+logging:
+  level:
+    root: WARN
+    az.yelobank: DEBUG
+    org.springframework.security: WARN
+    org.springframework.web: WARN
+
+security:
+  jwt:
+    secret: test-secret-key-for-unit-tests-only-at-least-32-bytes
+    access-ttl-minutes: 15
+    refresh-ttl-days: 7
+
+mock:
+  credit-bureau:
+    url: http://localhost:8082
+
+kyc:
+  service:
+    url: http://localhost:8084
+
+core-banking:
+  service:
+    url: http://localhost:8083

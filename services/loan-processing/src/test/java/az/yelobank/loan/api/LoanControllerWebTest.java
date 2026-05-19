@@ -1,0 +1,186 @@
+package az.yelobank.loan.api;
+
+import az.yelobank.loan.infrastructure.web.controller.LoanController;
+import az.yelobank.loan.application.service.LoanApplicationService;
+import az.yelobank.loan.application.service.OfferAcceptanceService;
+import az.yelobank.loan.application.service.KycOrchestrationService;
+import az.yelobank.loan.application.service.AuditLogService;
+import az.yelobank.loan.application.service.FinalApprovalService;
+import az.yelobank.loan.application.port.out.LoanOfferRepositoryPort;
+import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.infrastructure.security.JwtService;
+import az.yelobank.loan.infrastructure.security.JwtAuthenticationFilter;
+import az.yelobank.loan.infrastructure.security.SecurityConfig;
+import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
+import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.reactive.WebFluxTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.web.reactive.server.WebTestClient;
+import reactor.core.publisher.Mono;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
+
+@WebFluxTest(controllers = LoanController.class)
+@Import({SecurityConfig.class, JwtAuthenticationFilter.class})
+@ActiveProfiles("test")
+class LoanControllerWebTest {
+
+    @Autowired
+    private WebTestClient webTestClient;
+
+    @MockBean
+    private LoanApplicationService loanApplicationService;
+
+    @MockBean
+    private OfferAcceptanceService offerAcceptanceService;
+
+    @MockBean
+    private KycOrchestrationService kycOrchestrationService;
+
+    @MockBean
+    private AuditLogService auditLogService;
+
+    @MockBean
+    private FinalApprovalService finalApprovalService;
+
+    @MockBean
+    private LoanRepositoryPort loanRepositoryPort;
+
+    @MockBean
+    private LoanOfferRepositoryPort loanOfferRepositoryPort;
+
+    @MockBean
+    private JwtService jwtService;
+
+    private UUID customerId = UUID.randomUUID();
+    private UUID loanId = UUID.randomUUID();
+
+    private LoanResponse createLoanResponse() {
+        return LoanResponse.builder()
+                .id(loanId)
+                .customerId(customerId)
+                .amount(BigDecimal.valueOf(5000))
+                .termMonths(12)
+                .purpose("Personal loan")
+                .status("PENDING")
+                .correlationId(UUID.randomUUID())
+                .createdAt(LocalDateTime.now())
+                .updatedAt(LocalDateTime.now())
+                .build();
+    }
+
+    // ========== UNAUTHORIZED TESTS (No JWT Token) ==========
+
+    @Test
+    void shouldReturn401ForMissingAuthorizationOnSubmit() {
+        LoanApplicationRequest request = new LoanApplicationRequest(BigDecimal.valueOf(5000), 12, "Personal loan");
+
+        webTestClient.post()
+                .uri("/api/v1/loans")
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(request)
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void shouldReturn401ForMissingAuthorizationOnGetLoan() {
+        webTestClient.get()
+                .uri("/api/v1/loans/{id}", loanId)
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void shouldReturn401ForMissingAuthorizationOnGetOffer() {
+        webTestClient.get()
+                .uri("/api/v1/loans/{id}/offer", loanId)
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void shouldReturn401ForMissingAuthorizationOnAcceptOffer() {
+        webTestClient.post()
+                .uri("/api/v1/loans/{id}/offer/accept", loanId)
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void shouldReturn401ForMissingAuthorizationOnSignDocuments() {
+        webTestClient.post()
+                .uri("/api/v1/loans/{id}/sign", loanId)
+                .exchange()
+                .expectStatus().isUnauthorized();
+    }
+
+    // ========== AUTHENTICATED TESTS (With JWT Token) ==========
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000")
+    void shouldSubmitLoanApplication() {
+        LoanApplicationRequest request = new LoanApplicationRequest(BigDecimal.valueOf(5000), 12, "Personal loan");
+        LoanResponse response = createLoanResponse();
+
+        when(loanApplicationService.submitApplication(any(UUID.class), any(UUID.class), any(LoanApplicationRequest.class)))
+                .thenReturn(Mono.just(response));
+
+        webTestClient.post()
+                .uri("/api/v1/loans")
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(request)
+                .exchange()
+                .expectStatus().isCreated()
+                .expectHeader().contentType(MediaType.APPLICATION_JSON)
+                .expectBody()
+                .jsonPath("$.id").isEqualTo(loanId.toString())
+                .jsonPath("$.amount").isEqualTo(5000)
+                .jsonPath("$.status").isEqualTo("PENDING");
+    }
+
+    @Test
+    @WithMockUser(username = "test-customer-id")
+    void shouldReturn400ForSubmitWithoutIdempotencyKey() {
+        LoanApplicationRequest request = new LoanApplicationRequest(BigDecimal.valueOf(5000), 12, "Personal loan");
+
+        webTestClient.post()
+                .uri("/api/v1/loans")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(request)
+                .exchange()
+                .expectStatus().isBadRequest();
+    }
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000")
+    void shouldAcceptOffer() {
+        LoanResponse response = createLoanResponse();
+        response.setStatus("OFFER_ACCEPTED");
+
+        when(offerAcceptanceService.acceptOffer(eq(loanId), any(UUID.class)))
+                .thenReturn(Mono.just(response));
+
+        webTestClient.post()
+                .uri("/api/v1/loans/{id}/offer/accept", loanId)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.status").isEqualTo("OFFER_ACCEPTED");
+    }
+}

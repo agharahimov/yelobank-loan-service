@@ -3,14 +3,15 @@ package az.yelobank.loan.application.service;
 import az.yelobank.loan.application.port.out.LoanOfferRepositoryPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
+import az.yelobank.loan.domain.exception.InvalidLoanStateException;
+import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.model.Loan;
+import az.yelobank.loan.domain.model.LoanOffer;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
@@ -30,33 +31,56 @@ public class OfferAcceptanceService {
 
     public Mono<LoanResponse> acceptOffer(UUID loanId, UUID customerId) {
         return loanRepository.findById(loanId)
-                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.NOT_FOUND, "Loan not found")))
+                .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found: " + loanId)))
                 .flatMap(loan -> {
-                    if (loan.getCustomerId() == null || !loan.getCustomerId().equals(customerId)) {
-                        return Mono.error(new ResponseStatusException(HttpStatus.FORBIDDEN, "Not loan owner"));
+                    // Check loan ownership
+                    if (!loan.getCustomerId().equals(customerId)) {
+                        return Mono.error(new LoanNotFoundException("Loan not found for this customer"));
                     }
 
+                    // Check loan status
                     if (loan.getStatus() != LoanStatus.OFFER_GENERATED) {
-                        return Mono.error(new ResponseStatusException(HttpStatus.BAD_REQUEST, "Loan is not in OFFER_GENERATED status"));
+                        return Mono.error(new InvalidLoanStateException("Loan must be in OFFER_GENERATED status to accept offer"));
                     }
 
-                    LoanStatus previousStatus = loan.getStatus();
-                    loan.setStatus(LoanStatus.OFFER_ACCEPTED);
-                    loan.setUpdatedAt(LocalDateTime.now());
+                    // Get and validate the offer
+                    return offerRepository.findByLoanId(loanId)
+                            .switchIfEmpty(Mono.error(new InvalidLoanStateException("No offer found for this loan")))
+                            .flatMap(offer -> {
+                                // Check if offer is already accepted
+                                if (offer.getAcceptedAt() != null) {
+                                    return Mono.error(new InvalidLoanStateException("Offer already accepted"));
+                                }
 
-                    return loanRepository.update(loan)
-                            .flatMap(updatedLoan -> auditLogService.logStatusChange(
-                                            updatedLoan.getId(),
-                                            previousStatus,
-                                            LoanStatus.OFFER_ACCEPTED,
-                                            "CUSTOMER",
-                                            updatedLoan.getCorrelationId(),
-                                            "Loan offer accepted by customer")
-                                    .thenReturn(updatedLoan))
-                            .map(this::mapToResponse)
-                            .onErrorMap(OptimisticLockingFailureException.class,
-                                    ex -> new ResponseStatusException(HttpStatus.CONFLICT, "Concurrent update detected"));
-                });
+                                // Check if offer is expired
+                                if (offer.getExpiresAt() != null && offer.getExpiresAt().isBefore(LocalDateTime.now())) {
+                                    return Mono.error(new InvalidLoanStateException("Offer has expired"));
+                                }
+
+                                // Mark offer as accepted
+                                offer.setAcceptedAt(LocalDateTime.now());
+
+                                // Update loan status
+                                LoanStatus previousStatus = loan.getStatus();
+                                loan.setStatus(LoanStatus.OFFER_ACCEPTED);
+                                loan.setUpdatedAt(LocalDateTime.now());
+
+                                // Save both updates
+                                return offerRepository.update(offer)
+                                        .then(loanRepository.update(loan))
+                                        .flatMap(updatedLoan -> auditLogService.logStatusChange(
+                                                        updatedLoan.getId(),
+                                                        previousStatus,
+                                                        LoanStatus.OFFER_ACCEPTED,
+                                                        customerId.toString(),
+                                                        updatedLoan.getCorrelationId(),
+                                                        "Customer accepted loan offer")
+                                                .thenReturn(updatedLoan))
+                                        .map(this::mapToResponse);
+                            });
+                })
+                .onErrorMap(OptimisticLockingFailureException.class,
+                        ex -> new InvalidLoanStateException("Concurrent update detected, please retry"));
     }
 
     private LoanResponse mapToResponse(Loan loan) {
