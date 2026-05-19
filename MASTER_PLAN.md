@@ -185,6 +185,8 @@ SIMA's API contract.
 
 - Test scenarios configurable: PASS / FAIL / TIMEOUT / ERROR
 
+> **📝 Update (Post-Implementation):** Deterministic FIN-prefix logic (33=fail, 77=pass) was not fully implemented. The mock KYC service instead uses scenario-based testing via `MOCK_KYC_SCENARIO` env var (PASS/FAIL/TIMEOUT/ERROR). Credit Bureau uses `MOCK_FAIL_RATE` for configurable failure rates instead of FIN-prefix logic. This provides more flexible testing scenarios at the cost of deterministic FIN-based outcomes.
+
 **In the report:** Dedicated section explaining SIMA KYC, how real integration works,
 why mock was used, and how the interface is designed so real SIMA can replace the mock
 by changing one environment variable (URL). This is professional — real banks test against
@@ -243,23 +245,28 @@ mock KYC services before receiving production credentials.
 
 ## 7. ARCHITECTURE PATTERNS IMPLEMENTED
 
-| Pattern                  | Where                          | Why                                           |
-|---|---|---|
-| Hexagonal Architecture   | Loan Processing Service        | Separation of domain from infrastructure      |
-| SAGA (Orchestration)     | Full loan flow                 | Manages distributed transaction (9 stages)    |
-| Outbox Pattern           | Approval -> Kafka              | Guarantees event delivery even if Kafka down  |
-| Idempotency              | Loan application submission    | Prevents duplicate loans from double-clicks   |
-| Circuit Breaker          | Credit Bureau + CBS + KYC      | Handles external service failures gracefully  |
-| Retry + Backoff          | Same as above                  | Transient failure recovery                    |
-| Optimistic Locking       | Offer acceptance stage         | Prevents two concurrent acceptances           |
-| Pessimistic Locking      | Final approval stage           | Ensures single approval execution             |
-| Rate Limiting            | API Gateway (Redis)            | Prevents API abuse                            |
-| Compensating Transaction | Disbursement failure           | Rollback when CBS call fails                  |
-| Correlation ID           | All services, all logs         | Full request traceability                     |
-| DTO Pattern              | All API layers                 | Never expose domain entities directly         |
-| Global Exception Handler | All services                   | Consistent error response format              |
-| Repository Pattern       | Database layer                 | Abstracts R2DBC from application logic        |
-| Factory Pattern          | Offer calculation              | Encapsulates interest rate logic              |
+| Pattern                  | Where                          | Why                                          |
+|--------------------------|---|----------------------------------------------|
+| Hexagonal Architecture   | Loan Processing Service        | Separation of domain from infrastructure     |
+| SAGA (Orchestration)     | Full loan flow                 | Manages distributed transaction (9 stages)   |
+| Outbox Pattern           | Approval -> Kafka              | Guarantees event delivery even if Kafka down |
+| Idempotency              | Loan application submission    | Prevents duplicate loans from double-clicks  |
+| Circuit Breaker          | Credit Bureau + CBS + KYC      | Handles external service failures gracefully |
+| Retry + Backoff          | Same as above                  | Transient failure recovery                   |
+| Optimistic Locking       | Offer acceptance stage         | Prevents two concurrent acceptances          |
+| Pessimistic Locking      | Final approval stage           | Ensures single approval execution            |
+| Rate Limiting            | API Gateway (Redis)            | Prevents API abuse                           |
+| Compensating Transaction | Disbursement failure           | Rollback when CBS call fails                 |
+| Correlation ID           | All services, all logs         | Full request traceability                    |
+| DTO Pattern              | All API layers                 | Never expose domain entities directly        |
+| Global Exception Handler | All services                   | Consistent error response format             |
+| Repository Pattern       | Database layer                 | Abstracts R2DBC from application logic       |
+| Factory Pattern          | Offer calculation              | Encapsulates interest rate logic             |
+| Time Limiter             | Credit Bureau + CBS + KYC      | Prevents hanging external calls              |
+
+> **📝 Update (Post-Implementation):** The implementation uses a pragmatic hybrid of Clean Architecture and Hexagonal. The domain layer is pure (zero Spring imports), application services use ports for business operations, but cross-cutting concerns (audit, auth) directly access infrastructure repositories for simplicity. Infrastructure DTOs are imported into port interfaces as a trade-off to reduce boilerplate. This deviation is documented in DECISIONS.md.
+
+> **📝 Update (Post-Implementation):** Retry is implemented using Reactor's `Retry.backoff()` with exponential backoff (2x multiplier) for all external calls: Credit Bureau (3 attempts, 500ms initial), Core Banking (3 attempts, 1000ms initial), and KYC (3 attempts, 500ms initial). Retry happens BEFORE circuit breaker to handle transient failures. Core Banking includes idempotency key validation for safe retry of POST /disburse.
 
 ---
 
@@ -273,6 +280,8 @@ fin_code        VARCHAR UNIQUE        -- Azerbaijani national ID
 email           VARCHAR UNIQUE
 phone           VARCHAR
 created_at      TIMESTAMP
+password_hash   VARCHAR
+role            VARCHAR   -- CUSTOMER, LOAN_OFFICER, ADMIN
 
 -- loans
 id              UUID PRIMARY KEY
@@ -397,6 +406,12 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |-- docker-compose.yml                        <- Starts ALL infrastructure + services
 |-- MASTER_PLAN.md                            <- THIS FILE (paste at start of every AI session)
 |-- DECISIONS.md                              <- Why decisions were made
+|-- DASHBOARD_FIX_GUIDE.md                    <- Grafana dashboard troubleshooting
+|-- GATEWAY_SECURITY_FIX.md                  <- Gateway JWT filter issues
+|-- HELP.md                                   <- Quick reference guide
+|-- OBSERVABILITY_GUIDE.md                    <- Metrics & logging setup
+|-- TESTING_GUIDE.md                          <- Test configuration and running
+|-- build-all.sh                              <- Build all services script
 |
 |-- services/
 |   |
@@ -407,11 +422,21 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   |-- GatewayApplication.java
 |   |       |   |-- filter/
 |   |       |   |   +-- JwtAuthGatewayFilter.java
+|   |       |   |   +-- CorrelationIdGatewayFilter.java
 |   |       |   +-- config/
 |   |       |       |-- GatewayRoutingConfig.java
-|   |       |       +-- RateLimiterConfig.java
+|   |       |       |-- RateLimiterConfig.java
+|   |       |       +-- SecurityConfig.java
 |   |       +-- resources/
+|   |   +-- Dockerfile
 |   |           +-- application.yml           <- Routes, rate limiter, Redis config
+|   |   +-- src/test/
+|   |       +-- java/az/yelobank/gateway/test/
+|   |           |-- reactive/
+|   |           |   +-- GatewayReactiveFlowTest.java
+|   |           +-- unit/
+|   |               +-- GatewayUtilsTest.java
+|   |   +-- Dockerfile
 |   |
 |   |-- loan-processing/                      <- MAIN SERVICE (Hexagonal Architecture)
 |   |   |-- build.gradle.kts
@@ -424,8 +449,6 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   |   |   |-- model/
 |   |       |   |   |   |   |-- Loan.java
 |   |       |   |   |   |   |-- LoanOffer.java
-|   |       |   |   |   |   |-- Customer.java
-|   |       |   |   |   |   +-- RepaymentSchedule.java
 |   |       |   |   |   |-- enums/
 |   |       |   |   |   |   +-- LoanStatus.java
 |   |       |   |   |   |       Values: PENDING, SCORED, OFFER_GENERATED,
@@ -435,7 +458,9 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   |   |   +-- exception/
 |   |       |   |   |       |-- LoanNotFoundException.java
 |   |       |   |   |       |-- DuplicateApplicationException.java
-|   |       |   |   |       +-- InvalidLoanStateException.java
+|   |       |   |   |       |-- InvalidLoanStateException.java
+|   |       |   |   |       |-- CoreBankingException.java
+|   |       |   |   |       +-- KycServiceUnavailableException.java
 |   |       |   |   |
 |   |       |   |   |-- application/          <- Use cases. Orchestrates domain.
 |   |       |   |   |   |-- port/
@@ -451,13 +476,18 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   |   |   |       |-- KycServicePort.java
 |   |       |   |   |   |       |-- CoreBankingPort.java
 |   |       |   |   |   |       |-- EventPublisherPort.java
-|   |       |   |   |   |       +-- IdempotencyPort.java
+|   |       |   |   |   |       |-- IdempotencyPort.java
+|   |       |   |   |   |       |-- LoanOfferRepositoryPort.java
+|   |       |   |   |   |       |-- MetricsPort.java
+|   |       |   |   |   |       |-- NotificationPort.java
+|   |       |   |   |   |       +-- RefreshTokenPort.java
 |   |       |   |   |   +-- service/
 |   |       |   |   |       |-- LoanApplicationService.java
 |   |       |   |   |       |-- CreditScoringService.java
 |   |       |   |   |       |-- OfferGenerationService.java
 |   |       |   |   |       |-- KycOrchestrationService.java
 |   |       |   |   |       |-- DisbursementService.java
+|   |       |   |   |       |-- FinalApprovalService.java
 |   |       |   |   |       +-- RepaymentScheduleService.java
 |   |       |   |   |
 |   |       |   |   |-- infrastructure/       <- All external concerns live here
@@ -471,45 +501,67 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   |   |   |   |   |   |-- LoanApplicationRequest.java
 |   |       |   |   |   |   |   |   |-- LoginRequest.java
 |   |       |   |   |   |   |   |   +-- OfferAcceptRequest.java
+|   |       |   |   |   |   |   |   |   |-- ManualReviewRequest.java
+|   |       |   |   |   |   |   |   |   +-- RefreshRequest.java
 |   |       |   |   |   |   |   +-- response/
 |   |       |   |   |   |   |       |-- LoanResponse.java
 |   |       |   |   |   |   |       |-- LoanStatusResponse.java
 |   |       |   |   |   |   |       |-- LoanOfferResponse.java
+|   |       |   |   |   |   |   |       |-- CreditScoreResponse.java
+|   |       |   |   |   |   |   |       |-- RegisterResponse.java
 |   |       |   |   |   |   |       |-- AuthResponse.java
 |   |       |   |   |   |   |       +-- ErrorResponse.java
 |   |       |   |   |   |   +-- handler/
 |   |       |   |   |   |       +-- GlobalExceptionHandler.java
+|   |       |   |   |   |   +-- CorrelationIdFilter.java
 |   |       |   |   |   |-- persistence/
 |   |       |   |   |   |   |-- entity/
 |   |       |   |   |   |   |   |-- LoanEntity.java         <- has @Version for optimistic lock
 |   |       |   |   |   |   |   |-- CustomerEntity.java
 |   |       |   |   |   |   |   |-- LoanOfferEntity.java
 |   |       |   |   |   |   |   |-- OutboxEventEntity.java
-|   |       |   |   |   |   |   +-- AuditLogEntity.java
+|   |       |   |   |   |   |   |-- AuditLogEntity.java
+|   |       |   |   |   |   |   |-- KycVerificationEntity.java
+|   |       |   |   |   |   |   +-- RepaymentScheduleEntity.java
 |   |       |   |   |   |   |-- repository/
 |   |       |   |   |   |   |   |-- LoanR2dbcRepository.java
 |   |       |   |   |   |   |   |-- CustomerR2dbcRepository.java
 |   |       |   |   |   |   |   |-- OutboxR2dbcRepository.java
-|   |       |   |   |   |   |   +-- AuditLogR2dbcRepository.java
+|   |       |   |   |   |   |   |-- AuditLogR2dbcRepository.java
+|   |       |   |   |   |   |   |-- KycVerificationR2dbcRepository.java
+|   |       |   |   |   |   |-- LoanOfferR2dbcRepository.java
+|   |       |   |   |   |   +-- RepaymentScheduleR2dbcRepository.java
 |   |       |   |   |   |   +-- adapter/
 |   |       |   |   |   |       |-- LoanRepositoryAdapter.java   <- implements LoanRepositoryPort
-|   |       |   |   |   |       +-- CustomerRepositoryAdapter.java
+|   |       |   |   |   |       |-- CustomerRepositoryAdapter.java
+|   |       |   |   |   |       |-- LoanOfferRepositoryAdapter.java
+|   |       |   |   |   |       |-- LoanMapper.java
+|   |       |   |   |   |       +-- LoanOfferMapper.java
 |   |       |   |   |   |-- messaging/
 |   |       |   |   |   |   |-- KafkaEventPublisher.java         <- implements EventPublisherPort
 |   |       |   |   |   |   |-- OutboxRelayScheduler.java        <- polls outbox, publishes Kafka
 |   |       |   |   |   |   +-- consumer/
 |   |       |   |   |   |       |-- LoanScoringConsumer.java
-|   |       |   |   |   |       |-- LoanApprovalConsumer.java
+|   |       |   |   |   |       |-- ScoringResultConsumer.java
 |   |       |   |   |   |       +-- DisbursementConsumer.java
-|   |       |   |   |   |-- client/
-|   |       |   |   |   |   |-- CreditBureauWebClient.java       <- implements CreditBureauPort
-|   |       |   |   |   |   |-- CoreBankingWebClient.java        <- implements CoreBankingPort
-|   |       |   |   |   |   +-- KycWebClient.java                <- implements KycServicePort
-|   |       |   |   |   |-- redis/
-|   |       |   |   |   |   +-- RedisIdempotencyAdapter.java     <- implements IdempotencyPort
+|   |       |   |   |   |   |-- client/
+|   |       |   |   |   |   |   |-- CreditBureauWebClient.java       <- implements CreditBureauPort
+|   |       |   |   |   |   |   |-- CoreBankingWebClient.java        <- implements CoreBankingPort
+|   |       |   |   |   |   |   |-- KycWebClient.java                <- implements KycServicePort
+|   |       |   |   |   |   |   |-- NotificationWebClient.java
+|   |       |   |   |   |   |   |-- dto/
+|   |       |   |   |   |   |   |   |-- DisbursementRequest.java
+|   |       |   |   |   |   |   |   |-- DisbursementResponse.java
+|   |       |   |   |   |   |   |   |-- NotificationRequest.java
+|   |       |   |   |   |   |   |   +-- KycVerificationResponse.java
+|   |       |   |   |   |   |-- metrics/
+|   |       |   |   |   |   |   |   +-- PrometheusMetricsAdapter.java
+|   |       |   |   |   |   |-- redis/
+|   |       |   |   |   |   |   |   |-- RedisIdempotencyAdapter.java     <- implements IdempotencyPort
+|   |       |   |   |   |   |   |   +-- RefreshTokenRedisAdapter.java
 |   |       |   |   |   +-- security/
 |   |       |   |   |       |-- JwtService.java
-|   |       |   |   |       |-- JwtAuthFilter.java
+|   |       |   |   |       |-- JwtAuthenticationFilter.java
 |   |       |   |   |       +-- SecurityConfig.java
 |   |       |   |   |
 |   |       |   |   +-- config/
@@ -517,10 +569,17 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   |       |-- KafkaConfig.java
 |   |       |   |       |-- RedisConfig.java
 |   |       |   |       |-- ResilienceConfig.java                <- Circuit Breaker beans
-|   |       |   |       +-- WebClientConfig.java
+|   |       |   |       |-- WebClientConfig.java
+|   |       |   |       |-- MdcContextLifter.java
+|   |       |   |       |-- MetricsConfig.java
+|   |       |   |       +-- OpenApiConfig.java
 |   |       |   |
-|   |       |   +-- resources/
+|   |       |   |   +-- resources/
+|   |       |   |   |
+|   |       |   |   +-- util/
+|   |       |   |       +-- CorrelationIdHelper.java
 |   |       |       |-- application.yml
+|   |       |       |-- logback-spring.xml
 |   |       |       +-- db/migration/
 |   |       |           |-- V1__create_customers.sql
 |   |       |           |-- V2__create_loans.sql
@@ -528,10 +587,23 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |           |-- V4__create_kyc_verifications.sql
 |   |       |           |-- V5__create_repayment_schedule.sql
 |   |       |           |-- V6__create_outbox_events.sql
-|   |       |           +-- V7__create_audit_logs.sql
+|   |       |           |-- V7__create_audit_logs.sql
+|   |       |           |-- V8__add_auth_fields_to_customers.sql
+|   |       |           +-- V9__add_timestamps_to_loan_offers.sql
+
+> **📝 Update (Post-Implementation):** Two additional migrations were added: V8__add_auth_fields_to_customers.sql (password_hash, role) for authentication, and V9__add_timestamps_to_loan_offers.sql (created_at, updated_at) for audit trail completeness.
 |   |       |
 |   |       +-- test/java/az/yelobank/loan/
 |   |           |-- unit/
+|   |           |   |-- AuthServiceTest.java
+|   |           |   |-- FinalApprovalServiceTest.java
+|   |           |   |-- KycOrchestrationServiceTest.java
+|   |           |   |-- LoanApplicationServiceTest.java
+|   |           |   |-- OfferAcceptanceServiceTest.java
+|   |           |   |-- OfferGenerationServiceTest.java
+|   |           |   |-- CreditScoringServiceTest.java
+|   |           +-- domain/
+|   |               +-- LoanTest.java
 |   |           |   |-- LoanApplicationServiceTest.java
 |   |           |   |-- OfferGenerationServiceTest.java
 |   |           |   +-- CreditScoringServiceTest.java
@@ -540,6 +612,12 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |           |-- integration/
 |   |           |   +-- LoanIntegrationTest.java                 <- uses Testcontainers
 |   |           +-- api/
+|   |       +-- test/resources/
+|   |   +-- Dockerfile
+|   |           +-- application-test.yml
+|   |               |-- AdminControllerWebTest.java
+|   |               |-- AuthControllerWebTest.java
+|   |               +-- LoanControllerWebTest.java
 |   |               +-- LoanControllerWebTest.java               <- uses WebTestClient
 |   |
 |   |-- mock-credit-bureau/
@@ -560,6 +638,7 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   +-- config/
 |   |       |       +-- MockBureauConfig.java
 |   |       +-- resources/
+|   |   +-- Dockerfile
 |   |           +-- application.yml                              <- server.port=8082
 |   |
 |   |-- mock-core-banking/
@@ -583,6 +662,7 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   +-- config/
 |   |       |       +-- MockCbsConfig.java
 |   |       +-- resources/
+|   |   +-- Dockerfile
 |   |           +-- application.yml                              <- server.port=8083
 |   |
 |   |-- mock-kyc-service/
@@ -613,6 +693,7 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |   |       |   +-- config/
 |   |       |       +-- MockKycConfig.java
 |   |       +-- resources/
+|   |   +-- Dockerfile
 |   |           +-- application.yml                              <- server.port=8084
 |   |
 |   +-- mock-notification/
@@ -638,9 +719,16 @@ yelobank-loan-service/                        <- ROOT: open this in IntelliJ
 |
 +-- monitoring/
     |-- prometheus.yml                                           <- scrape all services
+    |-- loki-config.yml
+    |-- promtail-config.yml
     +-- grafana/
         +-- dashboards/
-            +-- loan-service-dashboard.json                     <- importable dashboard
+        +-- provisioning/
+            +-- dashboards/
+            |   +-- dashboard.yml
+            +-- datasources/
+                +-- datasource.yml
+            +-- yelobank-dashboard.json                     <- importable dashboard
 ```
 
 ---
@@ -714,7 +802,7 @@ subprojects {
 - [x] Resilience4j circuit breaker for KYC dependency
 - [x] FIN-prefix based deterministic KYC test scenarios
 
-**Phase 4 summary:** The loan-processing service now exposes a customer-protected multipart KYC upload endpoint, calls a dedicated mock KYC service through a separately qualified WebClient, stores verification results, updates loan status to `KYC_PASSED`, `KYC_FAILED`, or `PENDING_MANUAL_REVIEW`, and writes audit entries inside the reactive chain. The mock KYC service supports scenario-based testing plus deterministic FIN-prefix outcomes (`33` = fail, `77` = pass).
+**Phase 4 summary:** The loan-processing service now exposes a customer-protected multipart KYC upload endpoint, calls a dedicated mock KYC service through a separately qualified WebClient, stores verification results, updates loan status to `KYC_PASSED`, `KYC_FAILED`, or `PENDING_MANUAL_REVIEW`, and writes audit entries inside the reactive chain. The mock KYC service supports scenario-based testing plus deterministic FIN-prefix outcomes (this is not fully implemented)(`33` = fail, `77` = pass).
 
 ### Phase 5 — Disbursement + Repayment (Week 2-3)
 - [x] Admin manual review endpoint for KYC failures
@@ -742,6 +830,8 @@ subprojects {
 - [x] Reactive tests (StepVerifier) - 1 test class
 - [x] Integration tests (Testcontainers) - 1 test class with Kafka debug
 - [x] API tests (WebTestClient) - 3 test classes with security config
+
+> **📝 Update (Post-Implementation):** API tests use `@WebFluxTest` with `@Import({SecurityConfig.class, JwtAuthenticationFilter.class})` to properly load security context without full Spring context. Test configuration uses application-test.yml with in-memory H2 R2DBC to isolate tests from external dependencies.
 - [x] Test configuration (application-test.yml)
 - [x] Kafka integration test passing
 
@@ -770,17 +860,20 @@ subprojects {
 ## 16. KEY DECISIONS LOG
 *(See DECISIONS.md for full reasoning)*
 
-| Decision           | Choice                   | Alternative Considered |
-|---|---|---|
-| Build tool         | Gradle Kotlin DSL        | Maven                  |
-| Java version       | Java 17                  | Java 21                |
-| Reactive framework | WebFlux                  | Spring MVC             |
-| Saga type          | Orchestration            | Choreography           |
-| KYC integration    | Mock SIMA service        | Skip KYC entirely      |
-| Event delivery     | Outbox Pattern           | Direct Kafka publish   |
-| JWT algorithm      | HS256                    | RS256                  |
-| Status updates     | Polling                  | WebSockets             |
-| DB migrations      | Flyway                   | Manual SQL             |
+| Decision                | Choice                     | Alternative Considered     |
+|-------------------------|----------------------------|----------------------------|
+| Build tool              | Gradle Kotlin DSL          | Maven                      |
+| Java version            | Java 17                    | Java 21                    |
+| Reactive framework      | WebFlux                    | Spring MVC                 |
+| Saga type               | Orchestration              | Choreography               |
+| KYC integration         | Mock SIMA service          | Skip KYC entirely          |
+| Event delivery          | Outbox Pattern             | Direct Kafka publish       |
+| JWT algorithm           | HS256                      | RS256                      |
+| Status updates          | Polling                    | WebSockets                 |
+| DB migrations           | Flyway                     | Manual SQL                 |
+| Architecture approach   | Hybrid Clean + Hexagonal   | Pure Hexagonal             |
+| Retry implementation    | Reactor Retry.backoff()    | Resilience4j RetryRegistry |
+| Idempotency scope       | Submission + Disbursement  | Submission only            |
 
 ---
 

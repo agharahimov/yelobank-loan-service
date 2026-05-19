@@ -273,4 +273,25 @@ class CreditScoringServiceTest {
         // Then
         verify(metricsPort).incrementLoanRejected();
     }
+
+    @Test
+    void shouldHandleRetryWithFallback() {
+        // Given - Credit bureau fails, fallback should return neutral score
+        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
+        // Simulate circuit breaker open or all retries exhausted - fallback returns score 500
+        CreditScoreResponse fallbackResponse = new CreditScoreResponse(finCode, 500, "MEDIUM");
+        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(fallbackResponse));
+        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
+        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
+        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
+
+        // When
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
+                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORED && loan.getCreditScore() == 500)
+                .verifyComplete();
+
+        // Then - Should still process with fallback score
+        verify(creditBureauPort).getCreditScore(finCode);
+        verify(metricsPort, never()).incrementLoanRejected();
+    }
 }

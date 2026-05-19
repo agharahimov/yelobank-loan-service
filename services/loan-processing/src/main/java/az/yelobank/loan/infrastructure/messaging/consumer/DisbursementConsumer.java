@@ -88,7 +88,8 @@ public class DisbursementConsumer {
                 event.loanId(),
                 event.customerId(),
                 event.amount(),
-                "AZN"
+                "AZN",
+                loan.getCorrelationId() // Use correlationId as idempotency key for safe retry
         );
 
         return coreBankingPort.disburse(request)

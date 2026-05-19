@@ -18,4 +18,5 @@ public class DisbursementRequest {
     private UUID customerId;
     private BigDecimal amount;
     private String currency;
+    private UUID idempotencyKey; // Added for safe retry of POST /disburse
 }

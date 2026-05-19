@@ -123,18 +123,30 @@ resilience4j:
     configs:
       default:
         maxAttempts: 3
-        waitDuration: 1s
+        waitDuration: 500ms
+        intervalMultiplier: 2.0
         retryExceptions:
-          - java.lang.Exception
+          - java.util.concurrent.TimeoutException
+          - java.io.IOException
+          - java.net.SocketTimeoutException
+          - org.springframework.web.reactive.function.client.WebClientRequestException
+          - org.springframework.web.server.ResponseStatusException
         ignoreExceptions:
           - java.lang.IllegalArgumentException
+          - org.springframework.web.client.HttpClientErrorException
     instances:
       creditBureauRetry:
         baseConfig: default
-      kycServiceRetry:
-        baseConfig: default
+        maxAttempts: 3
+        waitDuration: 500ms
       coreBankingRetry:
         baseConfig: default
+        maxAttempts: 3
+        waitDuration: 1000ms
+      kycServiceRetry:
+        baseConfig: default
+        maxAttempts: 3
+        waitDuration: 500ms
   timelimiter:
     configs:
       default:

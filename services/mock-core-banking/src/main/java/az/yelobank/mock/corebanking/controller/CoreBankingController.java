@@ -17,13 +17,16 @@ import reactor.core.publisher.Mono;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 @RestController
 public class CoreBankingController {
 
     private final boolean fail;
     private final long delayMs;
+    private final Map<UUID, DisbursementResponse> idempotencyCache = new ConcurrentHashMap<>();
 
     public CoreBankingController(
             @Value("${mock.cbs.fail:${MOCK_CBS_FAIL:false}}") boolean fail,
@@ -36,6 +39,11 @@ public class CoreBankingController {
     public Mono<ResponseEntity<?>> disburse(@RequestBody DisbursementRequest request) {
         return Mono.delay(Duration.ofMillis(delayMs))
                 .map(ignored -> {
+                    // Handle idempotency - return cached response if same idempotency key
+                    if (request.getIdempotencyKey() != null && idempotencyCache.containsKey(request.getIdempotencyKey())) {
+                        return ResponseEntity.ok(idempotencyCache.get(request.getIdempotencyKey()));
+                    }
+
                     if (fail) {
                         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                                 .body(new FailureResponse("FAILED", "Simulated CBS failure"));
@@ -46,6 +54,12 @@ public class CoreBankingController {
                             "SUCCESS",
                             Instant.now().toString()
                     );
+
+                    // Cache response for idempotency
+                    if (request.getIdempotencyKey() != null) {
+                        idempotencyCache.put(request.getIdempotencyKey(), response);
+                    }
+
                     return ResponseEntity.ok(response);
                 });
     }

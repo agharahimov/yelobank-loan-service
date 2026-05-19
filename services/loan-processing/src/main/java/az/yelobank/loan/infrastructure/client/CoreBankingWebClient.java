@@ -12,7 +12,19 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import reactor.util.retry.Retry;
 
+import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.time.Duration;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * WebClient adapter for calling the Core Banking service.
+ * Wrapped with Resilience4j Circuit Breaker and Reactor Retry.
+ * Retry happens BEFORE circuit breaker to handle transient failures.
+ * SAFE for retry because DisbursementRequest includes idempotencyKey.
+ */
 @Slf4j
 @Component
 public class CoreBankingWebClient implements CoreBankingPort {
@@ -30,11 +42,26 @@ public class CoreBankingWebClient implements CoreBankingPort {
 
     @Override
     public Mono<DisbursementResponse> disburse(DisbursementRequest request) {
+        // Validate idempotency key is present for safe retry
+        if (request.getIdempotencyKey() == null) {
+            log.error("CRITICAL: Disbursement request missing idempotencyKey. This could cause duplicate disbursements on retry.");
+            return Mono.error(new IllegalStateException("Idempotency key is required for disbursement"));
+        }
+
+        log.debug("Calling Core Banking disburse with idempotencyKey: {}", request.getIdempotencyKey());
+
         return webClient.post()
                 .uri("/disburse")
                 .bodyValue(request)
                 .retrieve()
                 .bodyToMono(DisbursementResponse.class)
+                .retryWhen(Retry.backoff(3, Duration.ofMillis(1000))
+                        .maxBackoff(Duration.ofMillis(4000))
+                        .filter(throwable -> throwable instanceof TimeoutException
+                                || throwable instanceof IOException
+                                || throwable instanceof SocketTimeoutException
+                                || throwable instanceof org.springframework.web.reactive.function.client.WebClientRequestException)
+                        .onRetryExhaustedThrow((retryBackoffSpec, retrySignal) -> retrySignal.failure()))
                 .transformDeferred(CircuitBreakerOperator.of(circuitBreaker))
                 .onErrorMap(error -> {
                     String reason = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();

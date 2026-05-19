@@ -1469,4 +1469,52 @@ public class KafkaConfig {
 
 The test suite is production-ready and can be integrated into CI/CD pipelines immediately.
 
+---
+
+## Phase 7.5 — Architecture Pragmatism (Post-Implementation)
+Date: 2026-05-19
+Scope: Hexagonal architecture purity vs practical implementation
+Decision: Hybrid Clean + Hexagonal architecture
+Why: Perfect hexagonal purity requires ports for all infrastructure access (including audit and auth), which adds significant boilerplate without clear value for cross-cutting concerns. The domain layer remains pure (zero Spring imports), application services use ports for business operations, but AuditLogService and AuthService directly access infrastructure repositories. Infrastructure DTOs are imported into port interfaces to reduce adapter boilerplate. This pragmatic trade-off maintains clean separation of business logic while reducing unnecessary abstraction layers.
+
+---
+
+## Phase 7.6 — Retry Pattern Implementation (Post-Implementation)
+Date: 2026-05-19
+Scope: Resilience4j retry configuration for external service calls
+Decision: Implemented retry using Reactor's `Retry.backoff()` instead of Resilience4j RetryRegistry
+Why: Resilience4j's RetryOperator was incompatible with Reactor's `retryWhen()` method. Reactor's built-in retry provides exponential backoff with configurable maxAttempts, waitDuration, and exception filtering. Retry is applied BEFORE circuit breaker to handle transient failures (TimeoutException, IOException, WebClientRequestException). Core Banking includes idempotency key validation to make POST /disburse safe for retry. Configuration is in application.yml with service-specific settings.
+
+---
+
+## Phase 7.7 — Disbursement Idempotency (Post-Implementation)
+Date: 2026-05-19
+Scope: Idempotency for Core Banking disbursement calls
+Decision: Added idempotencyKey field to DisbursementRequest and mock CBS idempotency cache
+Why: POST /disburse creates transactions and is not naturally idempotent. Without idempotency, retry could cause duplicate disbursements. Added UUID idempotencyKey field to DisbursementRequest, DisbursementConsumer passes loan's correlationId as the key, and mock CBS caches responses by idempotencyKey. This ensures safe retry of disbursement operations.
+
+---
+
+## Phase 7.8 — KYC Deterministic Logic (Post-Implementation)
+Date: 2026-05-19
+Scope: FIN-prefix based deterministic KYC test scenarios
+Decision: Scenario-based testing via env var instead of FIN-prefix logic
+Why: FIN-prefix deterministic logic (33=fail, 77=pass) was not implemented. The mock KYC service uses `MOCK_KYC_SCENARIO` env var (PASS/FAIL/TIMEOUT/ERROR) for flexible scenario testing. Credit Bureau uses `MOCK_FAIL_RATE` for configurable failure rates. This provides more comprehensive testing scenarios at the cost of deterministic FIN-based outcomes. Future production KYC integration should handle real SIMA KYC responses without mock-specific logic.
+
+---
+
+## Phase 7.9 — Database Schema Extensions (Post-Implementation)
+Date: 2026-05-19
+Scope: Additional Flyway migrations beyond V1-V7
+Decision: Added V8 (auth fields) and V9 (timestamps) migrations
+Why: V8 added password_hash and role columns to customers table for authentication support during Phase 2. V9 added created_at and updated_at timestamps to loan_offers table for audit trail completeness. These were necessary additions not foreseen in the original schema planning.
+
+---
+
+## Phase 7.10 — API Testing Approach (Post-Implementation)
+Date: 2026-05-19
+Scope: WebTestClient API test configuration
+Decision: Use @WebFluxTest with @Import({SecurityConfig.class, JwtAuthenticationFilter.class})
+Why: Initial API tests failed due to missing security context when using full @SpringBootTest. @WebFluxTest loads only the web layer but requires manual security configuration. @Import of SecurityConfig and JwtAuthenticationFilter provides proper security context without loading full application context. Test configuration uses application-test.yml with in-memory H2 R2DBC to isolate tests from external dependencies (PostgreSQL, Kafka, Redis). This approach provides fast, focused API tests with proper security validation.
+
 
