@@ -27,6 +27,8 @@ import java.util.UUID;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 @WebFluxTest(controllers = AdminController.class)
 @Import({SecurityConfig.class, JwtAuthenticationFilter.class})
@@ -140,5 +142,23 @@ class AdminControllerWebTest {
                 .bodyValue(request)
                 .exchange()
                 .expectStatus().isForbidden();
+    }
+
+    @Test
+    @WithMockUser(username = "admin", roles = {"ADMIN"})
+    void shouldRejectInvalidManualReviewDecisionAndReason() {
+        ManualReviewRequest request = new ManualReviewRequest("MAYBE", " ");
+
+        webTestClient.put()
+                .uri("/api/v1/admin/loans/{id}/review", loanId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(request)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.fieldErrors.decision").exists()
+                .jsonPath("$.fieldErrors.notes").exists();
+
+        verify(loanRepositoryPort, never()).findById(any());
     }
 }

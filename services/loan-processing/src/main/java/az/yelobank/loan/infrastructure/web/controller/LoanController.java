@@ -19,6 +19,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -40,6 +41,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -66,18 +68,18 @@ public class LoanController {
      * POST /api/v1/loans
      */
     @PostMapping
+    @PreAuthorize("hasRole('CUSTOMER')")
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(summary = "Submit loan application", description = "Creates a new loan application for the authenticated customer using an idempotency key.")
     public Mono<LoanResponse> submitApplication(
             Authentication authentication,
             @RequestHeader(value = "Idempotency-Key", required = true) UUID idempotencyKey,
-            @RequestBody LoanApplicationRequest request) {
+            @Valid @RequestBody LoanApplicationRequest request) {
 
         String customerId = authentication.getName();
         UUID customerUuid = UUID.fromString(customerId);
 
-        log.info("Received loan application from customer: {} with idempotency key: {}",
-                customerId, idempotencyKey);
+        log.info("Received loan application from customer: {}", customerId);
 
         return loanApplicationService.submitApplication(customerUuid, idempotencyKey, request);
     }
@@ -87,6 +89,7 @@ public class LoanController {
      * GET /api/v1/loans/{id}
      */
     @GetMapping("/{id}")
+    @PreAuthorize("hasRole('CUSTOMER')")
     @Operation(summary = "Get loan details", description = "Returns loan details for the authenticated customer if they own the loan.")
     public Mono<LoanResponse> getLoan(Authentication authentication, @PathVariable UUID id) {
         log.info("Fetching loan details for ID: {}", id);
@@ -104,6 +107,7 @@ public class LoanController {
      * GET /api/v1/loans/{id}/offer
      */
     @GetMapping("/{id}/offer")
+    @PreAuthorize("hasRole('CUSTOMER')")
     @Operation(summary = "Get current loan offer", description = "Returns the generated offer for a customer-owned loan.")
     public Mono<LoanOfferResponse> getOffer(Authentication authentication, @PathVariable UUID id) {
         log.info("Fetching offer for loan ID: {}", id);
@@ -123,6 +127,7 @@ public class LoanController {
      * POST /api/v1/loans/{id}/offer/accept
      */
     @PostMapping("/{id}/offer/accept")
+    @PreAuthorize("hasRole('CUSTOMER')")
     @ResponseStatus(HttpStatus.OK)
     @Operation(summary = "Accept loan offer", description = "Accepts the generated loan offer using optimistic locking.")
     public Mono<LoanResponse> acceptOffer(
@@ -161,6 +166,9 @@ public class LoanController {
 
         log.info("Customer {} submitting KYC for loan: {}", customerId, id);
 
+        validateKycFile(selfie, "selfie");
+        validateKycFile(documentFront, "document_front");
+        validateKycFile(documentBack, "document_back");
         return kycOrchestrationService.processKyc(id, customerUuid, selfie, documentFront, documentBack);
     }
 
@@ -233,6 +241,25 @@ public class LoanController {
                 .acceptedAt(offer.getAcceptedAt())
                 .createdAt(offer.getCreatedAt())
                 .build();
+    }
+
+    private void validateKycFile(FilePart file, String partName) {
+        if (file.filename() == null || file.filename().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, partName + " must include a filename");
+        }
+
+        MediaType contentType = file.headers().getContentType();
+        if (contentType == null || !Set.of(
+                MediaType.IMAGE_JPEG,
+                MediaType.IMAGE_PNG,
+                MediaType.APPLICATION_PDF
+        ).contains(contentType)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, partName + " must be a JPEG, PNG, or PDF file");
+        }
+
+        if (file.headers().getContentLength() == 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, partName + " must not be empty");
+        }
     }
 
     public static class KycUploadRequest {

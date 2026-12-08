@@ -4,6 +4,7 @@ import az.yelobank.mock.corebanking.dto.BalanceResponse;
 import az.yelobank.mock.corebanking.dto.DisbursementRequest;
 import az.yelobank.mock.corebanking.dto.DisbursementResponse;
 import az.yelobank.mock.corebanking.dto.FailureResponse;
+import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -36,7 +37,7 @@ public class CoreBankingController {
     }
 
     @PostMapping("/disburse")
-    public Mono<ResponseEntity<?>> disburse(@RequestBody DisbursementRequest request) {
+    public Mono<ResponseEntity<?>> disburse(@Valid @RequestBody DisbursementRequest request) {
         return Mono.delay(Duration.ofMillis(delayMs))
                 .map(ignored -> {
                     // Handle idempotency - return cached response if same idempotency key

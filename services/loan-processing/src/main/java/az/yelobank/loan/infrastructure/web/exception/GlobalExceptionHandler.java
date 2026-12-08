@@ -1,6 +1,7 @@
 package az.yelobank.loan.infrastructure.web.exception;
 
 import az.yelobank.loan.domain.exception.DuplicateApplicationException;
+import az.yelobank.loan.domain.exception.IdempotencyConflictException;
 import az.yelobank.loan.domain.exception.InvalidLoanStateException;
 import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.exception.KycServiceUnavailableException;
@@ -16,6 +17,7 @@ import org.springframework.validation.FieldError;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.bind.support.WebExchangeBindException;
+import org.springframework.web.server.ServerWebInputException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 
@@ -56,6 +58,19 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 
+    @ExceptionHandler(IdempotencyConflictException.class)
+    public ResponseEntity<ErrorResponse> handleIdempotencyConflict(
+            IdempotencyConflictException ex,
+            ServerWebExchange exchange) {
+        ErrorResponse body = buildError(
+                HttpStatus.CONFLICT,
+                "Idempotency Conflict",
+                "Idempotency key was already used with a different request",
+                exchange,
+                null);
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
+    }
+
     @ExceptionHandler(OptimisticLockingFailureException.class)
     public ResponseEntity<ErrorResponse> handleOptimistic(OptimisticLockingFailureException ex, ServerWebExchange exchange) {
         ErrorResponse body = buildError(HttpStatus.CONFLICT, "Conflict", "Concurrent update detected", exchange, null);
@@ -64,42 +79,57 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ErrorResponse> handleAccessDenied(AccessDeniedException ex, ServerWebExchange exchange) {
-        ErrorResponse body = buildError(HttpStatus.FORBIDDEN, "Forbidden", ex.getMessage(), exchange, null);
+        ErrorResponse body = buildError(HttpStatus.FORBIDDEN, "Forbidden", "You are not allowed to perform this action", exchange, null);
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(body);
     }
 
     @ExceptionHandler(WebExchangeBindException.class)
     public ResponseEntity<ErrorResponse> handleValidation(WebExchangeBindException ex, ServerWebExchange exchange) {
         Map<String, String> fieldErrors = ex.getFieldErrors().stream()
-                .collect(Collectors.toMap(FieldError::getField, FieldError::getDefaultMessage, (a, b) -> a));
+                .collect(Collectors.toMap(
+                        FieldError::getField,
+                        error -> error.getDefaultMessage() != null ? error.getDefaultMessage() : "Invalid value",
+                        (a, b) -> a
+                ));
         ErrorResponse body = buildError(HttpStatus.BAD_REQUEST, "Validation Failed", "Request validation failed", exchange, fieldErrors);
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(body);
+    }
+
+    @ExceptionHandler(ServerWebInputException.class)
+    public ResponseEntity<ErrorResponse> handleInvalidInput(ServerWebInputException ex, ServerWebExchange exchange) {
+        HttpStatusCode status = ex.getStatusCode();
+        ErrorResponse body = buildError(status, "Invalid Request", "Request input is invalid", exchange, null);
+        return ResponseEntity.status(status).body(body);
     }
 
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<ErrorResponse> handleResponseStatus(ResponseStatusException ex, ServerWebExchange exchange) {
         HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
         String error = status != null ? status.getReasonPhrase() : "Error";
-        ErrorResponse body = buildError(ex.getStatusCode(), error, ex.getReason() != null ? ex.getReason() : ex.getMessage(), exchange, null);
+        String message = ex.getStatusCode().is5xxServerError()
+                ? "The request could not be completed"
+                : ex.getReason() != null ? ex.getReason() : "Request failed";
+        ErrorResponse body = buildError(ex.getStatusCode(), error, message, exchange, null);
         return ResponseEntity.status(ex.getStatusCode()).body(body);
     }
 
     @ExceptionHandler(KycServiceUnavailableException.class)
     public ResponseEntity<ErrorResponse> handleKycUnavailable(KycServiceUnavailableException ex, ServerWebExchange exchange) {
-        ErrorResponse body = buildError(HttpStatus.SERVICE_UNAVAILABLE, "KYC Unavailable", ex.getMessage(), exchange, null);
+        ErrorResponse body = buildError(HttpStatus.SERVICE_UNAVAILABLE, "KYC Unavailable", "KYC service is temporarily unavailable", exchange, null);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
     }
 
     @ExceptionHandler(CoreBankingException.class)
     public ResponseEntity<ErrorResponse> handleCoreBankingUnavailable(CoreBankingException ex, ServerWebExchange exchange) {
-        ErrorResponse body = buildError(HttpStatus.SERVICE_UNAVAILABLE, "Core Banking Unavailable", ex.getMessage(), exchange, null);
+        ErrorResponse body = buildError(HttpStatus.SERVICE_UNAVAILABLE, "Core Banking Unavailable", "Core banking service is temporarily unavailable", exchange, null);
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(body);
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGeneric(Exception ex, ServerWebExchange exchange) {
-        log.error("KYC FLOW CRASH: ", ex);
-        ErrorResponse body = buildError(HttpStatus.INTERNAL_SERVER_ERROR, "Internal error", ex.getMessage(), exchange, null);
+        String path = exchange.getRequest().getPath().value();
+        log.error("request_failed path={} exception={}", path, ex.getClass().getName(), ex);
+        ErrorResponse body = buildError(HttpStatus.INTERNAL_SERVER_ERROR, "Internal error", "An unexpected error occurred", exchange, null);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }
 

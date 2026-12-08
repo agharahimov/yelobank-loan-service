@@ -1,15 +1,20 @@
 package az.yelobank.gateway.filter;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import javax.crypto.SecretKey;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ServerWebExchange;
@@ -20,10 +25,11 @@ import reactor.core.publisher.Mono;
 @Component
 public class JwtAuthGatewayFilter implements GlobalFilter, Ordered {
 
+    private static final Set<String> ALLOWED_ROLES = Set.of("CUSTOMER", "LOAN_OFFICER", "ADMIN");
     private static final List<String> PUBLIC_PATH_PREFIXES = List.of(
             "/auth/",
-            "/actuator/",
             "/swagger-ui",
+            "/webjars/",
             "/v3/api-docs"
     );
 
@@ -42,28 +48,33 @@ public class JwtAuthGatewayFilter implements GlobalFilter, Ordered {
 
         String authHeader = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         if (authHeader == null) {
-            return unauthorized(exchange, "Missing Authorization header");
+            return unauthorized(exchange);
         }
 
-        // Case-insensitive Bearer prefix check
-        if (!authHeader.toLowerCase().startsWith("bearer ")) {
-            return unauthorized(exchange, "Invalid Authorization header prefix: must start with 'Bearer '");
+        if (!authHeader.toLowerCase(Locale.ROOT).startsWith("bearer ")) {
+            return unauthorized(exchange);
         }
 
-        // Extract token using substring(7) to skip "Bearer "
         String token = authHeader.substring(7);
         if (token.isEmpty()) {
-            return unauthorized(exchange, "Token cannot be empty");
+            return unauthorized(exchange);
         }
 
         try {
             Claims claims = Jwts.parser().verifyWith(signingKey).build().parseSignedClaims(token).getPayload();
+            String subject = claims.getSubject();
+            String role = claims.get("role", String.class);
+            if (subject == null || subject.isBlank()
+                    || role == null || !ALLOWED_ROLES.contains(role)
+                    || "refresh".equals(claims.get("type", String.class))) {
+                return unauthorized(exchange);
+            }
             ServerWebExchange mutated = exchange.mutate()
-                    .request(req -> req.header("X-Auth-Subject", claims.getSubject()))
+                    .request(req -> req.header("X-Auth-Subject", subject))
                     .build();
             return chain.filter(mutated);
-        } catch (Exception ex) {
-            return unauthorized(exchange, "JWT validation failed: " + ex.getMessage());
+        } catch (JwtException | IllegalArgumentException ex) {
+            return unauthorized(exchange);
         }
     }
 
@@ -74,14 +85,19 @@ public class JwtAuthGatewayFilter implements GlobalFilter, Ordered {
 
     private boolean isPublicPath(String path) {
         return "/auth".equals(path)
-                || "/actuator".equals(path)
+                || "/actuator/health".equals(path)
+                || "/actuator/prometheus".equals(path)
                 || PUBLIC_PATH_PREFIXES.stream().anyMatch(path::startsWith);
     }
 
-    private Mono<Void> unauthorized(ServerWebExchange exchange, String message) {
+    private Mono<Void> unauthorized(ServerWebExchange exchange) {
         exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-        exchange.getResponse().getHeaders().add("X-Auth-Error", message);
-        return exchange.getResponse().setComplete();
+        exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        byte[] body = "{\"status\":401,\"error\":\"Unauthorized\",\"message\":\"Authentication failed\"}"
+                .getBytes(StandardCharsets.UTF_8);
+        exchange.getResponse().getHeaders().setContentLength(body.length);
+        DataBuffer buffer = exchange.getResponse().bufferFactory().wrap(body);
+        return exchange.getResponse().writeWith(Mono.just(buffer));
     }
 }
 

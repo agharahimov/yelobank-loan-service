@@ -88,7 +88,7 @@ class KycOrchestrationServiceTest {
         loan.setAmount(java.math.BigDecimal.valueOf(5000));
         loan.setTermMonths(12);
         loan.setPurpose("Personal loan");
-        loan.setStatus(LoanStatus.OFFER_GENERATED);
+        loan.setStatus(LoanStatus.OFFER_ACCEPTED);
         loan.setCreditScore(750);
         loan.setInterestRate(BigDecimal.valueOf(12.5));
         loan.setCorrelationId(UUID.randomUUID());

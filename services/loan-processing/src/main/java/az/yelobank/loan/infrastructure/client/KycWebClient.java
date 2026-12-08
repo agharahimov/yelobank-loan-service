@@ -2,7 +2,6 @@ package az.yelobank.loan.infrastructure.client;
 
 import az.yelobank.loan.application.port.out.KycServicePort;
 import az.yelobank.loan.domain.exception.KycServiceUnavailableException;
-import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.reactor.circuitbreaker.operator.CircuitBreakerOperator;
@@ -53,7 +52,7 @@ public class KycWebClient implements KycServicePort {
         builder.part("document_back", documentBack);
         builder.part("fin_code", finCode);
 
-        log.debug("Calling KYC service verification for FIN code: {}", finCode);
+        log.debug("Calling KYC service verification");
 
         return webClient.post()
                 .uri("/verify")
@@ -70,13 +69,11 @@ public class KycWebClient implements KycServicePort {
                         .onRetryExhaustedThrow((retryBackoffSpec, retrySignal) -> retrySignal.failure()))
                 .transformDeferred(CircuitBreakerOperator.of(circuitBreaker))
                 .doOnSuccess(response -> log.info("KYC verification completed with score={} status={}", response.getMatchScore(), response.getVerificationStatus()))
-                .doOnError(error -> log.error("Error calling KYC service for FIN: {}", finCode, error))
-                .onErrorResume(error -> {
-                    if (error instanceof CallNotPermittedException) {
-                        return Mono.error(new KycServiceUnavailableException("KYC service is temporarily unavailable"));
-                    }
-                    return Mono.error(error);
-                });
+                .doOnError(error -> log.warn("KYC service request failed with {}",
+                        error.getClass().getSimpleName()))
+                .onErrorMap(error -> error instanceof KycServiceUnavailableException
+                        ? error
+                        : new KycServiceUnavailableException("KYC service is temporarily unavailable", error));
     }
 }
 

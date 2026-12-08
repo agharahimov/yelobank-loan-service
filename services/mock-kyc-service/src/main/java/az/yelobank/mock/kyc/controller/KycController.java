@@ -1,6 +1,8 @@
 package az.yelobank.mock.kyc.controller;
 
 import az.yelobank.mock.kyc.model.KycVerificationResponse;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -8,6 +10,7 @@ import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
@@ -15,6 +18,7 @@ import java.time.Duration;
 
 @Slf4j
 @RestController
+@Validated
 public class KycController {
 
     private final String scenario;
@@ -28,10 +32,10 @@ public class KycController {
             @RequestPart("selfie") FilePart selfie,
             @RequestPart("document_front") FilePart documentFront,
             @RequestPart("document_back") FilePart documentBack,
-            @RequestPart("fin_code") String finCode) {
+            @NotBlank @Pattern(regexp = "(?i)[a-z0-9]{1,32}") @RequestPart("fin_code") String finCode) {
 
         String normalizedScenario = scenario == null ? "PASS" : scenario.toUpperCase();
-        log.info("Processing KYC for FIN: {} (Scenario fallback: {})", finCode, normalizedScenario);
+        log.info("Processing KYC request (scenario: {})", normalizedScenario);
 
         if ("ERROR".equals(normalizedScenario)) {
             return Mono.error(new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Mock KYC error"));
@@ -61,7 +65,7 @@ public class KycController {
         double score = failed ? 0.60d : 0.91d;
         String status = failed ? "FAILED" : "VERIFIED";
 
-        log.info("KYC Decision for FIN {}: Status={}, Score={}", finCode, status, score);
+        log.info("KYC decision: status={}, score={}", status, score);
 
         return KycVerificationResponse.builder()
                 .matchScore(score)

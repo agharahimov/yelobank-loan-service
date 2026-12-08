@@ -4,6 +4,7 @@ import az.yelobank.loan.application.port.out.KycServicePort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.MetricsPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
+import az.yelobank.loan.domain.exception.InvalidLoanStateException;
 import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.client.KycVerificationResponse;
@@ -45,6 +46,9 @@ public class KycOrchestrationService {
                 .flatMap(loan -> {
                     if (!customerId.equals(loan.getCustomerId())) {
                         return Mono.error(new AccessDeniedException("Not loan owner"));
+                    }
+                    if (loan.getStatus() != LoanStatus.OFFER_ACCEPTED) {
+                        return Mono.error(new InvalidLoanStateException("Loan must be in OFFER_ACCEPTED status before KYC"));
                     }
 
                     LoanStatus previousStatus = loan.getStatus();

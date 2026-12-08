@@ -87,6 +87,23 @@ class AuthControllerWebTest {
     }
 
     @Test
+    void shouldRejectInvalidFinCodeAndPhoneFormats() {
+        RegisterRequest invalidRequest = new RegisterRequest(
+                "Test User", "FIN-123", "test@example.com", "1234567890", "TestPassword123!"
+        );
+
+        webTestClient.post()
+                .uri("/auth/register")
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(invalidRequest)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.fieldErrors.finCode").exists()
+                .jsonPath("$.fieldErrors.phone").exists();
+    }
+
+    @Test
     void shouldLoginUser() {
         LoginRequest request = new LoginRequest("test@example.com", "TestPassword123!");
         AuthResponse response = new AuthResponse(

@@ -132,7 +132,7 @@ class LoanControllerWebTest {
     // ========== AUTHENTICATED TESTS (With JWT Token) ==========
 
     @Test
-    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000")
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
     void shouldSubmitLoanApplication() {
         LoanApplicationRequest request = new LoanApplicationRequest(BigDecimal.valueOf(5000), 12, "Personal loan");
         LoanResponse response = createLoanResponse();
@@ -155,7 +155,7 @@ class LoanControllerWebTest {
     }
 
     @Test
-    @WithMockUser(username = "test-customer-id")
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
     void shouldReturn400ForSubmitWithoutIdempotencyKey() {
         LoanApplicationRequest request = new LoanApplicationRequest(BigDecimal.valueOf(5000), 12, "Personal loan");
 
@@ -168,7 +168,7 @@ class LoanControllerWebTest {
     }
 
     @Test
-    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000")
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
     void shouldAcceptOffer() {
         LoanResponse response = createLoanResponse();
         response.setStatus("OFFER_ACCEPTED");
@@ -182,5 +182,54 @@ class LoanControllerWebTest {
                 .expectStatus().isOk()
                 .expectBody()
                 .jsonPath("$.status").isEqualTo("OFFER_ACCEPTED");
+    }
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
+    void shouldRejectOutOfRangeAmountBeforeCallingService() {
+        LoanApplicationRequest request = new LoanApplicationRequest(BigDecimal.valueOf(-1), 12, "Personal loan");
+
+        webTestClient.post()
+                .uri("/api/v1/loans")
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(request)
+                .exchange()
+                .expectStatus().isBadRequest()
+                .expectBody()
+                .jsonPath("$.message").isEqualTo("Request validation failed")
+                .jsonPath("$.fieldErrors.amount").exists();
+
+        org.mockito.Mockito.verify(loanApplicationService, org.mockito.Mockito.never())
+                .submitApplication(any(UUID.class), any(UUID.class), any(LoanApplicationRequest.class));
+    }
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "ADMIN")
+    void shouldRejectNonCustomerRoleFromCustomerLoanRoutes() {
+        webTestClient.get()
+                .uri("/api/v1/loans/{id}", loanId)
+                .exchange()
+                .expectStatus().isForbidden();
+    }
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
+    void shouldReturnSafeMessageForUnexpectedFailure() {
+        LoanApplicationRequest request = new LoanApplicationRequest(BigDecimal.valueOf(5000), 12, "Personal loan");
+        when(loanApplicationService.submitApplication(any(UUID.class), any(UUID.class), any(LoanApplicationRequest.class)))
+                .thenReturn(Mono.error(new IllegalStateException("private database detail")));
+
+        webTestClient.post()
+                .uri("/api/v1/loans")
+                .header("Idempotency-Key", UUID.randomUUID().toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(request)
+                .exchange()
+                .expectStatus().is5xxServerError()
+                .expectBody()
+                .jsonPath("$.message").isEqualTo("An unexpected error occurred")
+                .jsonPath("$.message").value(message -> org.junit.jupiter.api.Assertions
+                        .assertFalse(message.toString().contains("private database detail")));
     }
 }

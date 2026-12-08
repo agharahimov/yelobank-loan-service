@@ -10,6 +10,7 @@ import az.yelobank.loan.infrastructure.web.dto.request.ManualReviewRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
@@ -43,7 +44,7 @@ public class AdminController {
     public Mono<LoanResponse> reviewLoan(
             Authentication authentication,
             @PathVariable UUID id,
-            @RequestBody ManualReviewRequest request) {
+            @Valid @RequestBody ManualReviewRequest request) {
 
         String changedBy = resolveChangedBy(authentication);
         log.info("Manual review requested by {} for loan: {}", changedBy, id);

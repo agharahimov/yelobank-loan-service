@@ -106,7 +106,7 @@ class AuthServiceTest {
                 .expectErrorMatches(error -> 
                         error instanceof ResponseStatusException
                         && ((ResponseStatusException) error).getStatusCode() == HttpStatus.CONFLICT
-                        && error.getMessage().contains("Email already exists"))
+                        && error.getMessage().contains("Registration conflicts"))
                 .verify();
 
         // Then
@@ -125,12 +125,47 @@ class AuthServiceTest {
                 .expectErrorMatches(error -> 
                         error instanceof ResponseStatusException
                         && ((ResponseStatusException) error).getStatusCode() == HttpStatus.CONFLICT
-                        && error.getMessage().contains("FIN code already exists"))
+                        && error.getMessage().contains("Registration conflicts"))
                 .verify();
 
         // Then
         verify(customerRepository).existsByEmail("test@example.com");
         verify(customerRepository).existsByFinCode("1234567");
+    }
+
+    @Test
+    void shouldNormalizeRegistrationEmailAndFinCode() {
+        RegisterRequest mixedCaseRequest = new RegisterRequest(
+                " Test User ", "abc123xy", "TEST@EXAMPLE.COM", "+994500000000", "TestPassword123!");
+        when(customerRepository.existsByEmail("test@example.com")).thenReturn(Mono.just(false));
+        when(customerRepository.existsByFinCode("ABC123XY")).thenReturn(Mono.just(false));
+        when(passwordEncoder.encode("TestPassword123!")).thenReturn("encodedPassword");
+        when(customerRepository.save(any(CustomerEntity.class)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(authService.register(mixedCaseRequest))
+                .expectNextMatches(response -> response.email().equals("test@example.com"))
+                .verifyComplete();
+
+        verify(customerRepository).save(argThat(saved -> saved.getFinCode().equals("ABC123XY")
+                && saved.getEmail().equals("test@example.com")
+                && saved.getFullName().equals("Test User")));
+    }
+
+    @Test
+    void shouldNormalizeEmailWhenLoggingIn() {
+        LoginRequest mixedCaseLogin = new LoginRequest("TEST@EXAMPLE.COM", "TestPassword123!");
+        when(customerRepository.findByEmail("test@example.com")).thenReturn(Mono.just(customer));
+        when(passwordEncoder.matches("TestPassword123!", "encodedPassword")).thenReturn(true);
+        when(jwtService.generateAccessToken(customer.getId(), "test@example.com", "CUSTOMER")).thenReturn("access-token");
+        when(jwtService.generateRefreshToken(customer.getId())).thenReturn("refresh-token");
+        when(refreshTokenPort.storeToken(customer.getId(), "refresh-token")).thenReturn(Mono.empty());
+
+        StepVerifier.create(authService.login(mixedCaseLogin))
+                .expectNextCount(1)
+                .verifyComplete();
+
+        verify(customerRepository).findByEmail("test@example.com");
     }
 
     @Test

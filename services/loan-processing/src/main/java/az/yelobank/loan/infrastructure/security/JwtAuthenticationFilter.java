@@ -1,7 +1,10 @@
 package az.yelobank.loan.infrastructure.security;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -23,9 +26,9 @@ import reactor.core.publisher.Mono;
 public class JwtAuthenticationFilter implements WebFilter {
 
     private static final String BEARER_PREFIX = "Bearer ";
+    private static final Set<String> ALLOWED_ROLES = Set.of("CUSTOMER", "LOAN_OFFICER", "ADMIN");
     private static final List<String> PUBLIC_PATH_PREFIXES = List.of(
             "/auth/",
-            "/actuator/",
             "/webjars/",
             "/v3/api-docs/",
             "/swagger-ui/"
@@ -56,29 +59,31 @@ public class JwtAuthenticationFilter implements WebFilter {
             Claims claims = jwtService.parse(token);
             String subject = claims.getSubject();
             String role = claims.get("role", String.class);
-            log.debug("JWT Subject: {}, Role: {}", subject, role);
-            if (!StringUtils.hasText(subject) || !StringUtils.hasText(role)) {
+            if (!StringUtils.hasText(subject) || !StringUtils.hasText(role)
+                    || !ALLOWED_ROLES.contains(role)
+                    || "refresh".equals(claims.get("type", String.class))) {
                 return unauthorized(exchange);
             }
+            UUID.fromString(subject);
 
             UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(
                     subject,
                     token,
                     List.of(new SimpleGrantedAuthority("ROLE_" + role))
             );
-            log.debug("Successfully authenticated user {} with role {}", subject, role);
             SecurityContext securityContext = new SecurityContextImpl(authentication);
             return chain.filter(exchange)
                     .contextWrite(ReactiveSecurityContextHolder.withSecurityContext(Mono.just(securityContext)));
-        } catch (Exception ex) {
+        } catch (JwtException | IllegalArgumentException ex) {
             return unauthorized(exchange);
         }
     }
 
     private boolean isPublicPath(String path) {
         return "/auth".equals(path)
-                || "/actuator".equals(path)
                 || "/swagger-ui.html".equals(path)
+                || "/actuator/health".equals(path)
+                || "/actuator/prometheus".equals(path)
                 || PUBLIC_PATH_PREFIXES.stream().anyMatch(path::startsWith);
     }
 

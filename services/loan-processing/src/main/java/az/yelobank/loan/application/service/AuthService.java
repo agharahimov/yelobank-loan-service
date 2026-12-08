@@ -10,7 +10,9 @@ import az.yelobank.loan.infrastructure.web.dto.request.RegisterRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.AuthResponse;
 import az.yelobank.loan.infrastructure.web.dto.response.RegisterResponse;
 import io.jsonwebtoken.Claims;
+import java.util.Locale;
 import java.util.UUID;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -40,23 +42,26 @@ public class AuthService {
     }
 
     public Mono<RegisterResponse> register(RegisterRequest request) {
-        return customerRepository.existsByEmail(request.email())
+        String email = request.email().trim().toLowerCase(Locale.ROOT);
+        String finCode = request.finCode().trim().toUpperCase(Locale.ROOT);
+
+        return customerRepository.existsByEmail(email)
                 .flatMap(existsByEmail -> {
                     if (existsByEmail) {
-                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "Email already exists"));
+                        return Mono.error(registrationConflict());
                     }
-                    return customerRepository.existsByFinCode(request.finCode());
+                    return customerRepository.existsByFinCode(finCode);
                 })
                 .flatMap(existsByFinCode -> {
                     if (existsByFinCode) {
-                        return Mono.error(new ResponseStatusException(HttpStatus.CONFLICT, "FIN code already exists"));
+                        return Mono.error(registrationConflict());
                     }
 
                     CustomerEntity customer = new CustomerEntity();
                     customer.setId(UUID.randomUUID());
-                    customer.setFullName(request.fullName());
-                    customer.setFinCode(request.finCode());
-                    customer.setEmail(request.email());
+                    customer.setFullName(request.fullName().trim());
+                    customer.setFinCode(finCode);
+                    customer.setEmail(email);
                     customer.setPhone(request.phone());
                     customer.setPasswordHash(passwordEncoder.encode(request.password()));
                     customer.setRole(CUSTOMER_ROLE);
@@ -69,11 +74,12 @@ public class AuthService {
                         saved.getEmail(),
                         saved.getRole(),
                         "Registration successful"
-                ));
+                ))
+                .onErrorMap(DataIntegrityViolationException.class, error -> registrationConflict());
     }
 
     public Mono<AuthResponse> login(LoginRequest request) {
-        return customerRepository.findByEmail(request.email())
+        return customerRepository.findByEmail(request.email().trim().toLowerCase(Locale.ROOT))
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials")))
                 .flatMap(customer -> {
                     if (!passwordEncoder.matches(request.password(), customer.getPasswordHash())) {
@@ -82,6 +88,10 @@ public class AuthService {
 
                     return issueTokens(customer);
                 });
+    }
+
+    private ResponseStatusException registrationConflict() {
+                return new ResponseStatusException(HttpStatus.CONFLICT, "Registration conflicts with an existing account");
     }
 
     public Mono<AuthResponse> refresh(RefreshRequest request) {

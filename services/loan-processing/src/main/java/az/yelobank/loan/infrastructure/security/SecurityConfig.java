@@ -40,7 +40,8 @@ public class SecurityConfig {
                 .authorizeExchange(exchanges -> exchanges
                         .pathMatchers(
                                 "/auth/**",
-                                "/actuator/**",
+                                "/actuator/health",
+                                "/actuator/prometheus",
                                 "/webjars/**",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
