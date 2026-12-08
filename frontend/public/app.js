@@ -57,15 +57,21 @@ class ApiError extends Error {
   }
 }
 
+/** @param {string} path
+ * @param {{method?: string, body?: FormData | Record<string, unknown>, key?: string, token?: string}} [options]
+ */
 async function request(path, { method = 'GET', body, key, token } = {}) {
   const headers = { Accept: 'application/json' };
   if (token) headers.Authorization = `Bearer ${token}`;
   if (key) headers['Idempotency-Key'] = key;
+  let payload;
   if (body && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
-    body = JSON.stringify(body);
+    payload = JSON.stringify(body);
+  } else {
+    payload = body instanceof FormData ? body : undefined;
   }
-  const response = await fetch(path, { method, headers, body, signal: AbortSignal.timeout(25000) });
+  const response = await fetch(path, { method, headers, body: payload, signal: AbortSignal.timeout(25000) });
   const result = await response.json().catch(() => null);
   if (!response.ok) throw new ApiError(response.status, result);
   return result;
@@ -98,7 +104,13 @@ async function api(path, options) {
     if (error.status !== 401 || !session) throw error;
     if (session.accessToken === token) await rotate();
     if (!session) throw error;
-    return request(path, { ...options, token: session.accessToken });
+    const refreshed = session;
+    try {
+      return await request(path, { ...options, token: refreshed.accessToken });
+    } catch (retryError) {
+      if (retryError.status === 401 && session === refreshed) signOut('Your session expired. Sign in to continue.');
+      throw retryError;
+    }
   }
 }
 
@@ -320,7 +332,7 @@ function onceReady(current, callback) {
 async function render() {
   const current = ++view;
   clearTimeout(pollTimer);
-  const piece = location.hash.slice(1) || '/';
+  const piece = location.hash.slice(1) || location.pathname + location.search;
   const [route, query] = piece.split('?');
   const requestedPage = Number(new URLSearchParams(query).get('page') || 0);
   const page = Number.isSafeInteger(requestedPage) && requestedPage >= 0 && requestedPage <= 100000 ? requestedPage : 0;
@@ -392,9 +404,10 @@ function poll(id, current, attempt) {
   }, 4000);
 }
 
+/** @param {HTMLFormElement} form */
 async function performForm(form, current) {
   const fields = new FormData(form);
-  const values = Object.fromEntries(fields);
+  const values = Object.fromEntries(Array.from(fields, ([name, value]) => [name, String(value)]));
   switch (form.dataset.form) {
     case 'login': {
       const tokens = await request('/auth/login', { method: 'POST', body: values });
@@ -429,12 +442,13 @@ async function performForm(form, current) {
     }
     case 'kyc':
     case 'review': {
-      const id = root.querySelector('[data-loan]').dataset.loan;
+      const id = root.querySelector('[data-loan]').getAttribute('data-loan');
       if (form.dataset.form === 'kyc') {
         for (const file of fields.values()) {
-          if (!file.size || !['image/jpeg', 'image/png', 'application/pdf'].includes(file.type)) {
+          if (!(file instanceof File) || !file.size || !['image/jpeg', 'image/png', 'application/pdf'].includes(file.type)) {
             throw new Error('Attach three nonempty JPEG, PNG, or PDF files.');
           }
+          if (file.size > 5 * 1024 * 1024) throw new Error('Each identity file must be 5 MB or smaller.');
         }
         await api(`${loansPath}/${id}/kyc`, { method: 'POST', body: fields });
       } else {
@@ -453,7 +467,7 @@ async function performForm(form, current) {
 
 root.addEventListener('submit', async event => {
   const form = event.target;
-  if (!form.matches('[data-form]')) return;
+  if (!(form instanceof HTMLFormElement) || !form.matches('[data-form]')) return;
   event.preventDefault();
   if (actionPending) return;
   const current = view;
@@ -472,13 +486,14 @@ root.addEventListener('submit', async event => {
 });
 
 root.addEventListener('click', async event => {
+  if (!(event.target instanceof Element)) return;
   const button = event.target.closest('[data-action]');
-  if (!button) return;
+  if (!(button instanceof HTMLButtonElement)) return;
   const action = button.dataset.action;
   if (action === 'logout') return signOut();
   if (action === 'reload') return void render();
   if (actionPending) return;
-  const id = root.querySelector('[data-loan]').dataset.loan;
+  const id = root.querySelector('[data-loan]').getAttribute('data-loan');
   const current = view;
   const message = root.querySelector('[data-action-error]');
   const paths = { accept: `${loansPath}/${id}/offer/accept`, sign: `${loansPath}/${id}/sign` };

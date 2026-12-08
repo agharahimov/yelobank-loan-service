@@ -45,7 +45,8 @@ http.createServer(async (req, res) => {
     return;
   }
 
-  const file = Object.hasOwn(files, path) && files[path];
+  const file = Object.hasOwn(files, path) ? files[path] :
+    /^\/(login|register|apply|loan\/[a-f0-9-]+)$/i.test(path) && files['/'];
   if (!file || req.method !== 'GET') return res.writeHead(404).end();
   try {
     const body = await readFile(new URL(`./public/${file[0]}`, import.meta.url));

@@ -2,6 +2,19 @@
   "name": "yelobank-loan-frontend",
   "private": true,
   "type": "module",
-  "scripts": { "start": "node server.mjs" },
-  "engines": { "node": ">=20" }
+  "scripts": {
+    "start": "node server.mjs",
+    "lint": "eslint .",
+    "typecheck": "tsc",
+    "build": "node build.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "eslint": "9.39.1",
+    "globals": "16.5.0",
+    "typescript": "5.9.3"
+  }
 }

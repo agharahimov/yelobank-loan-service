@@ -1,0 +1,10 @@
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!eslint.config.js
+!build.mjs
+!server.mjs
+!nginx.conf
+!public/
+!public/**

@@ -215,6 +215,22 @@ services:
       postgres:
         condition: service_healthy
 
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-14173}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - yelobank-net
+    depends_on:
+      api-gateway:
+        condition: service_started
+
   api-gateway:
     build:
       context: .

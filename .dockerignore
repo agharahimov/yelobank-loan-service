@@ -4,3 +4,9 @@ selfie.jpg
 .env
 .env.*
 !.env.example
+.git
+.gradle
+.agents
+.codex
+.aws
+frontend
