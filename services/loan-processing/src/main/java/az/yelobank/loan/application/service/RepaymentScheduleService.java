@@ -14,9 +14,7 @@ import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -30,6 +28,7 @@ public class RepaymentScheduleService {
     private final AuditLogService auditLogService;
     private final MetricsPort metricsPort;
     private final TransactionalOperator transactionalOperator;
+    private final LoanAmortizationCalculator amortizationCalculator = new LoanAmortizationCalculator();
 
     public Mono<Void> generateSchedule(UUID loanId) {
         return transactionalOperator.transactional(loanRepository.findByIdForUpdate(loanId)
@@ -47,11 +46,13 @@ public class RepaymentScheduleService {
                     BigDecimal interestRate = loan.getInterestRate();
                     Integer termMonths = loan.getTermMonths();
                     LocalDate disbursementDate = loan.getUpdatedAt().toLocalDate();
-                    List<RepaymentScheduleEntity> installments = buildInstallments(
-                            loan.getId(),
+                    LoanAmortizationCalculator.Calculation calculation = amortizationCalculator.calculate(
                             principal,
                             interestRate,
-                            termMonths,
+                            termMonths);
+                    List<RepaymentScheduleEntity> installments = buildInstallments(
+                            loan.getId(),
+                            calculation.installments(),
                             disbursementDate
                     );
 
@@ -72,47 +73,23 @@ public class RepaymentScheduleService {
                 .then());
     }
 
-    private List<RepaymentScheduleEntity> buildInstallments(UUID loanId,
-                                                            BigDecimal principal,
-                                                            BigDecimal interestRate,
-                                                            Integer termMonths,
-                                                            LocalDate disbursementDate) {
-        BigDecimal monthlyRate = interestRate
-                .divide(BigDecimal.valueOf(100), 10, RoundingMode.HALF_UP)
-                .divide(BigDecimal.valueOf(12), 10, RoundingMode.HALF_UP);
-
-        BigDecimal onePlusR = BigDecimal.ONE.add(monthlyRate);
-        BigDecimal onePlusRpowN = onePlusR.pow(termMonths);
-        BigDecimal monthlyPayment = principal
-                .multiply(monthlyRate)
-                .multiply(onePlusRpowN)
-                .divide(onePlusRpowN.subtract(BigDecimal.ONE), 2, RoundingMode.HALF_UP);
-
-        BigDecimal remainingPrincipal = principal;
-        List<RepaymentScheduleEntity> installments = new ArrayList<>();
-
-        for (int i = 1; i <= termMonths; i++) {
-            BigDecimal interestPortion = remainingPrincipal
-                    .multiply(monthlyRate)
-                    .setScale(2, RoundingMode.HALF_UP);
-            BigDecimal principalPortion = monthlyPayment
-                    .subtract(interestPortion)
-                    .setScale(2, RoundingMode.HALF_UP);
-            remainingPrincipal = remainingPrincipal.subtract(principalPortion);
-
+    private List<RepaymentScheduleEntity> buildInstallments(
+            UUID loanId,
+            List<LoanAmortizationCalculator.Installment> calculatedInstallments,
+            LocalDate disbursementDate) {
+        return calculatedInstallments.stream().map(installment -> {
             RepaymentScheduleEntity row = new RepaymentScheduleEntity();
             row.setId(UUID.randomUUID());
             row.setAsNew();
             row.setLoanId(loanId);
-            row.setInstallmentNumber(i);
-            row.setDueDate(disbursementDate.plusMonths(i));
-            row.setPrincipalAmount(principalPortion);
-            row.setInterestAmount(interestPortion);
-            row.setTotalAmount(monthlyPayment);
+            row.setInstallmentNumber(installment.installmentNumber());
+            row.setDueDate(disbursementDate.plusMonths(installment.installmentNumber()));
+            row.setPrincipalAmount(installment.principal());
+            row.setInterestAmount(installment.interest());
+            row.setTotalAmount(installment.payment());
+            row.setRemainingPrincipal(installment.remainingPrincipal());
             row.setStatus("PENDING");
-            installments.add(row);
-        }
-
-        return installments;
+            return row;
+        }).toList();
     }
 }

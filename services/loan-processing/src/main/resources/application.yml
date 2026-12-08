@@ -199,3 +199,7 @@ core-banking:
   service:
     url: ${CBS_SERVICE_URL:http://mock-core-banking:8083}
 
+notification:
+  service:
+    url: ${NOTIFICATION_SERVICE_URL:http://mock-notification:8085}
+

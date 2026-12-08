@@ -168,6 +168,7 @@ class KycOrchestrationServiceTest {
         // Then
         verify(kycServicePort).verify(selfie, documentFront, documentBack, "3312345");
         verify(metricsPort).incrementKycFailed();
+        verify(metricsPort).incrementKycManualReview();
         verify(metricsPort, never()).incrementKycPassed();
     }
 

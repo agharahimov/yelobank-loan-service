@@ -1,6 +1,8 @@
 package az.yelobank.loan.api;
 
 import az.yelobank.loan.infrastructure.web.controller.LoanController;
+import az.yelobank.loan.infrastructure.persistence.repository.AuditLogR2dbcRepository;
+import az.yelobank.loan.infrastructure.persistence.repository.RepaymentScheduleR2dbcRepository;
 import az.yelobank.loan.application.service.LoanApplicationService;
 import az.yelobank.loan.application.service.OfferAcceptanceService;
 import az.yelobank.loan.application.service.KycOrchestrationService;
@@ -11,6 +13,8 @@ import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.infrastructure.security.JwtService;
 import az.yelobank.loan.infrastructure.security.JwtAuthenticationFilter;
 import az.yelobank.loan.infrastructure.security.SecurityConfig;
+import az.yelobank.loan.domain.model.Loan;
+import az.yelobank.loan.infrastructure.persistence.entity.AuditLogEntity;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import org.junit.jupiter.api.Test;
@@ -26,12 +30,15 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Flux;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
@@ -63,6 +70,12 @@ class LoanControllerWebTest {
 
     @MockBean
     private LoanOfferRepositoryPort loanOfferRepositoryPort;
+
+    @MockBean
+    private RepaymentScheduleR2dbcRepository repaymentScheduleRepository;
+
+    @MockBean
+    private AuditLogR2dbcRepository auditLogRepository;
 
     @MockBean
     private JwtService jwtService;
@@ -222,6 +235,60 @@ class LoanControllerWebTest {
                 .uri("/api/v1/loans/{id}", loanId)
                 .exchange()
                 .expectStatus().isForbidden();
+    }
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
+    void shouldReturnPaginatedStatusHistoryWithoutInternalAuditFields() {
+        UUID authenticatedCustomerId = UUID.fromString("123e4567-e89b-12d3-a456-426614174000");
+        Loan loan = Loan.builder().id(loanId).customerId(authenticatedCustomerId).build();
+        AuditLogEntity auditEntry = AuditLogEntity.builder()
+                .id(UUID.randomUUID())
+                .loanId(loanId)
+                .previousStatus("PENDING")
+                .newStatus("SCORED")
+                .changedBy("internal-officer")
+                .notes("private review note")
+                .timestamp(LocalDateTime.now())
+                .build();
+        when(loanRepositoryPort.findById(loanId)).thenReturn(Mono.just(loan));
+        when(auditLogRepository.findLoanHistory(any(UUID.class), anyInt(), anyLong())).thenReturn(Flux.just(auditEntry));
+        when(auditLogRepository.countByLoanId(loanId)).thenReturn(Mono.just(1L));
+
+        webTestClient.get()
+                .uri("/api/v1/loans/{id}/history", loanId)
+                .exchange()
+                .expectStatus().isOk()
+                .expectBody()
+                .jsonPath("$.totalElements").isEqualTo(1)
+                .jsonPath("$.items[0].previousStatus").isEqualTo("PENDING")
+                .jsonPath("$.items[0].newStatus").isEqualTo("SCORED")
+                .jsonPath("$.items[0].changedBy").doesNotExist()
+                .jsonPath("$.items[0].notes").doesNotExist();
+    }
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
+    void shouldNotReturnRepaymentScheduleForAnotherCustomer() {
+        Loan loan = Loan.builder().id(loanId).customerId(UUID.randomUUID()).build();
+        when(loanRepositoryPort.findById(loanId)).thenReturn(Mono.just(loan));
+
+        webTestClient.get()
+                .uri("/api/v1/loans/{id}/schedule", loanId)
+                .exchange()
+                .expectStatus().isForbidden();
+
+        org.mockito.Mockito.verify(repaymentScheduleRepository, org.mockito.Mockito.never())
+                .findByLoanIdOrderByInstallmentNumberAsc(loanId);
+    }
+
+    @Test
+    @WithMockUser(username = "123e4567-e89b-12d3-a456-426614174000", roles = "CUSTOMER")
+    void shouldRejectInvalidLoanListPagination() {
+        webTestClient.get()
+                .uri("/api/v1/loans?page=-1&size=101")
+                .exchange()
+                .expectStatus().isBadRequest();
     }
 
     @Test

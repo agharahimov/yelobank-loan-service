@@ -97,6 +97,21 @@ class AuthServiceTest {
     }
 
     @Test
+    void provisionsDemoOfficerWithOfficerRoleWithoutChangingPublicRegistration() {
+        when(customerRepository.existsByEmail("test@example.com")).thenReturn(Mono.just(false));
+        when(customerRepository.existsByFinCode("1234567")).thenReturn(Mono.just(false));
+        when(passwordEncoder.encode("TestPassword123!")).thenReturn("encodedPassword");
+        when(customerRepository.save(any(CustomerEntity.class)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+
+        StepVerifier.create(authService.provisionDemoOfficer(registerRequest))
+                .expectNextMatches(response -> response.role().equals("LOAN_OFFICER"))
+                .verifyComplete();
+
+        verify(customerRepository).save(argThat(saved -> saved.getRole().equals("LOAN_OFFICER")));
+    }
+
+    @Test
     void shouldRejectRegistrationWithDuplicateEmail() {
         // Given
         when(customerRepository.existsByEmail("test@example.com")).thenReturn(Mono.just(true));

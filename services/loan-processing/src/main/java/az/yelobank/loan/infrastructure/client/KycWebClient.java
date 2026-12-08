@@ -68,7 +68,9 @@ public class KycWebClient implements KycServicePort {
                                 || throwable instanceof org.springframework.web.reactive.function.client.WebClientRequestException)
                         .onRetryExhaustedThrow((retryBackoffSpec, retrySignal) -> retrySignal.failure()))
                 .transformDeferred(CircuitBreakerOperator.of(circuitBreaker))
-                .doOnSuccess(response -> log.info("KYC verification completed with score={} status={}", response.getMatchScore(), response.getVerificationStatus()))
+                .doOnSuccess(response -> log.info(
+                        "KYC verification completed with status={}",
+                        response.getVerificationStatus()))
                 .doOnError(error -> log.warn("KYC service request failed with {}",
                         error.getClass().getSimpleName()))
                 .onErrorMap(error -> error instanceof KycServiceUnavailableException

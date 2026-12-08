@@ -74,9 +74,7 @@ public class CreditScoringService {
                                                             ? markScoringFailed(current, error)
                                                             : Mono.just(current))));
                 })
-                .doOnNext(loan -> log.info(
-                        "action=credit_scoring_processed loanId={} status={} correlationId={}",
-                        loan.getId(), loan.getStatus(), loan.getCorrelationId()));
+                .doOnNext(loan -> log.info("action=credit_scoring_processed status={}", loan.getStatus()));
     }
 
     private Mono<CreditScoreResponse> getCreditScore(Loan loan) {
@@ -89,8 +87,11 @@ public class CreditScoringService {
                     }
 
                     return creditBureauPort.getCreditScore(finCode)
+                            .doOnSubscribe(ignored -> metricsPort.incrementCreditScoreRequests())
                             .switchIfEmpty(Mono.error(new CreditScoringUnavailableException("Credit bureau returned no score")))
-                            .flatMap(response -> validateCreditScore(finCode, response));
+                            .flatMap(response -> validateCreditScore(finCode, response))
+                            .doOnSuccess(ignored -> metricsPort.incrementCreditScoreSuccess())
+                            .doOnError(ignored -> metricsPort.incrementCreditScoreFailed());
                 });
     }
 
@@ -111,8 +112,7 @@ public class CreditScoringService {
         loan.setCreditScore(null);
         loan.setUpdatedAt(LocalDateTime.now());
 
-        log.warn("action=credit_scoring_permanent_failure loanId={} correlationId={} cause={}",
-                loan.getId(), loan.getCorrelationId(), error.getClass().getSimpleName());
+        log.warn("action=credit_scoring_permanent_failure cause={}", error.getClass().getSimpleName());
 
         return loanRepository.update(loan)
                 .flatMap(updatedLoan -> auditLogService.logStatusChange(

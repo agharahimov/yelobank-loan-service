@@ -44,7 +44,6 @@ public class LoanScoringConsumer {
             throw new InvalidKafkaEventException("Loan application event references a missing loan");
         }
 
-        log.info("action=loan_scoring_event_processed loanId={} status={} correlationId={}",
-                result.getId(), result.getStatus(), correlationId);
+        log.info("action=loan_scoring_event_processed status={}", result.getStatus());
     }
 }

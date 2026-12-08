@@ -127,8 +127,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleGeneric(Exception ex, ServerWebExchange exchange) {
-        String path = exchange.getRequest().getPath().value();
-        log.error("request_failed path={} exception={}", path, ex.getClass().getName(), ex);
+        log.error("request_failed exceptionType={}", ex.getClass().getSimpleName());
         ErrorResponse body = buildError(HttpStatus.INTERNAL_SERVER_ERROR, "Internal error", "An unexpected error occurred", exchange, null);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }

@@ -33,6 +33,18 @@ public class PrometheusMetricsAdapter implements MetricsPort {
     @Qualifier("kycFailedCounter")
     private final Counter kycFailedCounter;
 
+    @Qualifier("kycManualReviewCounter")
+    private final Counter kycManualReviewCounter;
+
+    @Qualifier("creditScoreRequests")
+    private final Counter creditScoreRequests;
+
+    @Qualifier("creditScoreSuccess")
+    private final Counter creditScoreSuccess;
+
+    @Qualifier("creditScoreFailed")
+    private final Counter creditScoreFailed;
+
     @Qualifier("disbursementSuccessCounter")
     private final Counter disbursementSuccessCounter;
 
@@ -70,6 +82,26 @@ public class PrometheusMetricsAdapter implements MetricsPort {
     @Override
     public void incrementKycFailed() {
         kycFailedCounter.increment();
+    }
+
+    @Override
+    public void incrementKycManualReview() {
+        kycManualReviewCounter.increment();
+    }
+
+    @Override
+    public void incrementCreditScoreRequests() {
+        creditScoreRequests.increment();
+    }
+
+    @Override
+    public void incrementCreditScoreSuccess() {
+        creditScoreSuccess.increment();
+    }
+
+    @Override
+    public void incrementCreditScoreFailed() {
+        creditScoreFailed.increment();
     }
 
     @Override

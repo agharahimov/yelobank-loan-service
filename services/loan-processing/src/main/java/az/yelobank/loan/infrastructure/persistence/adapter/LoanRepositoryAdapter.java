@@ -48,6 +48,28 @@ public class LoanRepositoryAdapter implements LoanRepositoryPort {
     }
 
     @Override
+    public Flux<Loan> findCustomerLoans(UUID customerId, int limit, long offset) {
+        return repository.findCustomerLoans(customerId, limit, offset)
+                .flatMap(entity -> Mono.justOrEmpty(mapper.toDomain(entity)));
+    }
+
+    @Override
+    public Mono<Long> countByCustomerId(UUID customerId) {
+        return repository.countByCustomerId(customerId);
+    }
+
+    @Override
+    public Flux<Loan> findByStatusPage(String status, int limit, long offset) {
+        return repository.findByStatusPage(status, limit, offset)
+                .flatMap(entity -> Mono.justOrEmpty(mapper.toDomain(entity)));
+    }
+
+    @Override
+    public Mono<Long> countByStatus(String status) {
+        return repository.countByStatus(status);
+    }
+
+    @Override
     public Mono<Loan> findByCorrelationId(UUID correlationId) {
         return repository.findByCorrelationId(correlationId)
                 .flatMap(entity -> Mono.justOrEmpty(mapper.toDomain(entity)));

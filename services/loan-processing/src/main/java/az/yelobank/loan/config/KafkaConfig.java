@@ -22,7 +22,9 @@ import org.springframework.kafka.core.ProducerFactory;
 import org.springframework.kafka.listener.DeadLetterPublishingRecoverer;
 import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.listener.ContainerProperties;
+import org.springframework.kafka.listener.RetryListener;
 import org.springframework.util.backoff.FixedBackOff;
+import io.micrometer.core.instrument.MeterRegistry;
 
 @Configuration
 @EnableKafka
@@ -59,6 +61,11 @@ public class KafkaConfig {
     }
 
     @Bean
+    public NewTopic loanNotificationsTopic() {
+        return new NewTopic("loan-notifications", 1, (short) 1);
+    }
+
+    @Bean
     public NewTopic loanApplicationsDeadLetterTopic() {
         return new NewTopic("loan-applications.DLT", 1, (short) 1);
     }
@@ -71,6 +78,11 @@ public class KafkaConfig {
     @Bean
     public NewTopic loanApprovalsDeadLetterTopic() {
         return new NewTopic("loan-approvals.DLT", 1, (short) 1);
+    }
+
+    @Bean
+    public NewTopic loanNotificationsDeadLetterTopic() {
+        return new NewTopic("loan-notifications.DLT", 1, (short) 1);
     }
 
     @Bean
@@ -91,7 +103,8 @@ public class KafkaConfig {
 
     @Bean
     public ConcurrentKafkaListenerContainerFactory<String, String> kafkaListenerContainerFactory(
-            KafkaTemplate<String, String> kafkaTemplate) {
+            KafkaTemplate<String, String> kafkaTemplate,
+            MeterRegistry meterRegistry) {
         Map<String, Object> consumerProps = new HashMap<>();
         consumerProps.put(org.apache.kafka.clients.consumer.ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
         consumerProps.put(org.apache.kafka.clients.consumer.ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, org.apache.kafka.common.serialization.StringDeserializer.class);
@@ -114,6 +127,33 @@ public class KafkaConfig {
         recoverer.setWaitForSendResultTimeout(java.time.Duration.ofSeconds(10));
 
         DefaultErrorHandler errorHandler = new DefaultErrorHandler(recoverer, new FixedBackOff(500L, 3L));
+        errorHandler.setRetryListeners(new RetryListener() {
+            @Override
+            public void failedDelivery(
+                    org.apache.kafka.clients.consumer.ConsumerRecord<?, ?> record,
+                    Exception exception,
+                    int deliveryAttempt) {
+                if (deliveryAttempt > 1) {
+                    meterRegistry.counter("yelobank.kafka.retries", "topic", record.topic()).increment();
+                }
+            }
+
+            @Override
+            public void recovered(
+                    org.apache.kafka.clients.consumer.ConsumerRecord<?, ?> record,
+                    Exception exception) {
+                meterRegistry.counter("yelobank.kafka.dead_lettered", "topic", record.topic()).increment();
+            }
+
+            @Override
+            public void recoveryFailed(
+                    org.apache.kafka.clients.consumer.ConsumerRecord<?, ?> record,
+                    Exception original,
+                    Exception failure) {
+                meterRegistry.counter("yelobank.kafka.dead_letter_publish_failures", "topic", record.topic())
+                        .increment();
+            }
+        });
         errorHandler.addNotRetryableExceptions(
                 az.yelobank.loan.domain.exception.InvalidKafkaEventException.class);
         factory.setCommonErrorHandler(errorHandler);

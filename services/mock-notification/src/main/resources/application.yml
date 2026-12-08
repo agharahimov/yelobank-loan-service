@@ -4,11 +4,19 @@ server:
 spring:
   application:
     name: mock-notification
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/yelobank}
+    username: ${SPRING_DATASOURCE_USERNAME:yelobank}
+    password: ${SPRING_DATASOURCE_PASSWORD:yelobank}
+  flyway:
+    default-schema: mock_notifications
+    schemas: mock_notifications
 
 mock:
   notification:
     fail-rate: ${MOCK_NOTIFICATION_FAIL_RATE:0.0}
     delay-ms: ${MOCK_NOTIFICATION_DELAY_MS:100}
+    transient-failures: ${MOCK_NOTIFICATION_TRANSIENT_FAILURES:0}
 
 management:
   endpoints:

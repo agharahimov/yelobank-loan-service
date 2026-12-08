@@ -169,11 +169,19 @@ services:
       dockerfile: services/mock-core-banking/Dockerfile
     restart: unless-stopped
     environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/yelobank
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       MOCK_CBS_FAIL: "false"
+      MOCK_CBS_FAILURE_MODE: ${MOCK_CBS_FAILURE_MODE:-NONE}
+      MOCK_CBS_TRANSIENT_FAILURES: ${MOCK_CBS_TRANSIENT_FAILURES:-0}
       MOCK_DELAY_MS: 300
       TZ: "UTC"
     networks:
       - yelobank-net
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   mock-credit-bureau:
     build:
@@ -181,7 +189,7 @@ services:
       dockerfile: services/mock-credit-bureau/Dockerfile
     restart: unless-stopped
     environment:
-      MOCK_CREDIT_BUREAU_SCORE: 750
+      MOCK_CREDIT_BUREAU_SCORE: ${MOCK_CREDIT_BUREAU_SCORE:-750}
       MOCK_CREDIT_BUREAU_DELAY_MS: 200
       MOCK_CREDIT_BUREAU_FAIL_RATE: ${MOCK_CREDIT_BUREAU_FAIL_RATE:-0.0}
       TZ: "UTC"
@@ -196,9 +204,16 @@ services:
     environment:
       MOCK_NOTIFICATION_FAIL_RATE: 0.0
       MOCK_NOTIFICATION_DELAY_MS: 100
+      MOCK_NOTIFICATION_TRANSIENT_FAILURES: ${MOCK_NOTIFICATION_TRANSIENT_FAILURES:-0}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/yelobank
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       TZ: "UTC"
     networks:
       - yelobank-net
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   api-gateway:
     build:
@@ -233,7 +248,8 @@ services:
       retries: 3
       start_period: 40s
     environment:
-      SPRING_PROFILES_ACTIVE: docker
+      SPRING_PROFILES_ACTIVE: ${LOAN_PROCESSING_PROFILES:-docker}
+      DEMO_STAFF_PROVISIONING_TOKEN: ${DEMO_STAFF_PROVISIONING_TOKEN:-}
       SPRING_R2DBC_URL: r2dbc:postgresql://postgres:5432/yelobank
       SPRING_R2DBC_USERNAME: ${POSTGRES_USER:?Set POSTGRES_USER in .env}
       SPRING_R2DBC_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
@@ -246,6 +262,7 @@ services:
       MOCK_CREDIT_BUREAU_URL: http://mock-credit-bureau:8082
       KYC_SERVICE_URL: http://mock-kyc-service:8084
       CBS_SERVICE_URL: http://mock-core-banking:8083
+      NOTIFICATION_SERVICE_URL: http://mock-notification:8085
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       TZ: "UTC"
     networks:

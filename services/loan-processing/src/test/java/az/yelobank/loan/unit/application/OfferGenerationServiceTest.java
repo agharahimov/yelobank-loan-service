@@ -313,16 +313,25 @@ class OfferGenerationServiceTest {
                     BigDecimal monthlyPayment = offer.getMonthlyPayment();
                     BigDecimal totalPayable = offer.getTotalPayable();
                     
-                    // Total payable should be monthly payment * term months
-                    BigDecimal expectedTotal = monthlyPayment.multiply(BigDecimal.valueOf(12));
-                    
                     return monthlyPayment.compareTo(BigDecimal.ZERO) > 0 
-                            && totalPayable.compareTo(expectedTotal) == 0;
+                            && totalPayable.compareTo(monthlyPayment.multiply(BigDecimal.valueOf(12))) >= 0;
                 })
                 .verifyComplete();
 
         // Then
         verify(offerRepository).save(any(LoanOffer.class));
+    }
+
+    @Test
+    void shouldSetOfferTotalToTheRoundedAmortizationScheduleTotal() {
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(scoredLoan));
+        when(offerRepository.save(any(LoanOffer.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(scoredLoan));
+        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
+
+        StepVerifier.create(offerGenerationService.generateOffer(loanId))
+                .expectNextMatches(offer -> offer.getTotalPayable().compareTo(new BigDecimal("5219.31")) == 0)
+                .verifyComplete();
     }
 
     @Test

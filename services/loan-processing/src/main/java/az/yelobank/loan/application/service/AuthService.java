@@ -42,6 +42,14 @@ public class AuthService {
     }
 
     public Mono<RegisterResponse> register(RegisterRequest request) {
+        return register(request, CUSTOMER_ROLE);
+    }
+
+    public Mono<RegisterResponse> provisionDemoOfficer(RegisterRequest request) {
+        return register(request, "LOAN_OFFICER");
+    }
+
+    private Mono<RegisterResponse> register(RegisterRequest request, String role) {
         String email = request.email().trim().toLowerCase(Locale.ROOT);
         String finCode = request.finCode().trim().toUpperCase(Locale.ROOT);
 
@@ -64,7 +72,7 @@ public class AuthService {
                     customer.setEmail(email);
                     customer.setPhone(request.phone());
                     customer.setPasswordHash(passwordEncoder.encode(request.password()));
-                    customer.setRole(CUSTOMER_ROLE);
+                    customer.setRole(role);
                     customer.setAsNew();
 
                     return customerRepository.save(customer);

@@ -60,13 +60,6 @@ class AuthControllerWebTest {
                 .expectStatus().isCreated()
                 .expectHeader().contentType(MediaType.APPLICATION_JSON)
                 .expectBody()
-                .consumeWith(result -> {
-                    System.out.println("=== Debug AuthControllerWebTest.shouldRegisterNewCustomer ===");
-                    System.out.println("Response Status: " + result.getStatus());
-                    String body = new String(result.getResponseBody());
-                    System.out.println("Response Body: " + body);
-                    System.out.println("==========================================================");
-                })
                 .jsonPath("$.email").isEqualTo("test@example.com")
                 .jsonPath("$.role").isEqualTo("CUSTOMER")
                 .jsonPath("$.message").isEqualTo("Registration successful");

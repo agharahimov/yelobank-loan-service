@@ -57,16 +57,15 @@ public class OfferGenerationService {
                                     return Mono.error(new InvalidLoanStateException(
                                             "Loan must be in SCORED status to generate offer"));
                                 }))
-                .doOnNext(offer -> log.info("action=loan_offer_ready loanId={} offerId={}", loanId, offer.getId()));
+                .doOnNext(offer -> log.info("action=loan_offer_ready"));
     }
 
     private Mono<LoanOffer> createAndSaveOffer(Loan loan) {
         BigDecimal interestRate = calculateInterestRate(loan);
         loan.setInterestRate(interestRate);
 
-        // Calculate monthly payment and totals
-        BigDecimal monthlyPayment = calculateMonthlyPayment(loan.getAmount(), interestRate, loan.getTermMonths());
-        BigDecimal totalPayable = monthlyPayment.multiply(BigDecimal.valueOf(loan.getTermMonths()));
+        LoanAmortizationCalculator.Calculation calculation =
+                new LoanAmortizationCalculator().calculate(loan.getAmount(), interestRate, loan.getTermMonths());
 
         LoanOffer offer = LoanOffer.builder()
                 .id(UUID.randomUUID())
@@ -74,8 +73,8 @@ public class OfferGenerationService {
                 .offeredAmount(loan.getAmount())
                 .interestRate(interestRate)
                 .termMonths(loan.getTermMonths())
-                .monthlyPayment(monthlyPayment)
-                .totalPayable(totalPayable)
+                .monthlyPayment(calculation.regularPayment())
+                .totalPayable(calculation.totalPayable())
                 .expiresAt(LocalDateTime.now().plusDays(7))
                 .createdAt(LocalDateTime.now())
                 .build();
@@ -134,23 +133,8 @@ public class OfferGenerationService {
             rate = rate.add(BigDecimal.ONE);
         }
 
-        log.debug("Calculated interest rate: {}% for loan with score: {} and amount: {}",
-                rate, loan.getCreditScore(), loan.getAmount());
+        log.debug("Calculated loan offer interest rate");
         return rate;
-    }
-
-    /**
-     * Calculate monthly payment using standard loan formula.
-     * Formula: M = P * [r(1+r)^n] / [(1+r)^n - 1]
-     * where: P = principal, r = monthly rate, n = number of payments
-     */
-    private BigDecimal calculateMonthlyPayment(BigDecimal principal, BigDecimal annualRate, Integer months) {
-        BigDecimal monthlyRate = annualRate.divide(BigDecimal.valueOf(12 * 100), 6, java.math.RoundingMode.HALF_UP);
-        BigDecimal numerator = principal.multiply(monthlyRate).multiply(
-                monthlyRate.add(BigDecimal.ONE).pow(months));
-        BigDecimal denominator = monthlyRate.add(BigDecimal.ONE).pow(months).subtract(BigDecimal.ONE);
-
-        return numerator.divide(denominator, 2, java.math.RoundingMode.HALF_UP);
     }
 
 }

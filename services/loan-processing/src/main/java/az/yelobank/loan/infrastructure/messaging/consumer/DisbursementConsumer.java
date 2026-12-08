@@ -3,16 +3,16 @@ package az.yelobank.loan.infrastructure.messaging.consumer;
 import az.yelobank.loan.application.port.out.CoreBankingPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.MetricsPort;
-import az.yelobank.loan.application.port.out.NotificationPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.application.service.RepaymentScheduleService;
 import az.yelobank.loan.domain.enums.LoanStatus;
+import az.yelobank.loan.domain.exception.CoreBankingException;
 import az.yelobank.loan.domain.exception.InvalidKafkaEventException;
 import az.yelobank.loan.domain.exception.LoanNotFoundException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.client.dto.DisbursementRequest;
 import az.yelobank.loan.infrastructure.client.dto.DisbursementResponse;
-import az.yelobank.loan.infrastructure.client.dto.NotificationRequest;
 import az.yelobank.loan.infrastructure.messaging.KafkaEventReader;
 import az.yelobank.loan.infrastructure.web.CorrelationIdFilter;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -25,7 +25,9 @@ import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -37,7 +39,7 @@ public class DisbursementConsumer {
 
     private final CoreBankingPort coreBankingPort;
     private final LoanRepositoryPort loanRepositoryPort;
-    private final NotificationPort notificationPort;
+    private final OutboxEventPort outboxEventPort;
     private final AuditLogService auditLogService;
     private final RepaymentScheduleService repaymentScheduleService;
     private final MetricsPort metricsPort;
@@ -65,11 +67,14 @@ public class DisbursementConsumer {
                 .switchIfEmpty(Mono.error(new LoanNotFoundException("Approval event references a missing loan")))
                 .flatMap(loan -> {
                     if (loan.getStatus() == LoanStatus.DISBURSED) {
-                        return repaymentScheduleService.generateSchedule(loan.getId());
+                        return repaymentScheduleService.generateSchedule(loan.getId())
+                                .then(queueDisbursementNotification(loan, event.correlationId()));
+                    }
+                    if (loan.getStatus() == LoanStatus.ACTIVE) {
+                        return queueDisbursementNotification(loan, event.correlationId());
                     }
                     if (loan.getStatus() != LoanStatus.APPROVED) {
-                        log.info("action=disbursement_event_skipped loanId={} status={} correlationId={}",
-                                loan.getId(), loan.getStatus(), event.correlationId());
+                        log.info("action=disbursement_event_skipped status={}", loan.getStatus());
                         return Mono.empty();
                     }
                     return disburseApprovedLoan(loan, event);
@@ -85,7 +90,38 @@ public class DisbursementConsumer {
                 event.correlationId());
 
         return coreBankingPort.disburse(request)
+                .onErrorResume(CoreBankingException.class, error ->
+                        markDisbursementFailed(loan, event, error).then(Mono.empty()))
                 .flatMap(response -> handleDisbursementSuccess(loan.getId(), event, response));
+    }
+
+    private Mono<Void> markDisbursementFailed(Loan loan, DisbursementEvent event, Throwable error) {
+        return transactionalOperator.transactional(
+                loanRepositoryPort.findByIdForUpdate(loan.getId())
+                        .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found after disbursement rejection")))
+                        .flatMap(current -> {
+                            if (current.getStatus() != LoanStatus.APPROVED) {
+                                return Mono.just(false);
+                            }
+                            LoanStatus.APPROVED.requireTransitionTo(LoanStatus.DISBURSED_FAILED);
+                            current.setStatus(LoanStatus.DISBURSED_FAILED);
+                            return loanRepositoryPort.update(current)
+                                    .flatMap(updated -> auditLogService.logStatusChange(
+                                            updated.getId(),
+                                            LoanStatus.APPROVED,
+                                            LoanStatus.DISBURSED_FAILED,
+                                            "SYSTEM",
+                                            event.correlationId(),
+                                            "Core banking disbursement failed: "
+                                                    + error.getClass().getSimpleName())
+                                            .thenReturn(true));
+                        }))
+                .doOnNext(markedFailed -> {
+                    if (markedFailed) {
+                        metricsPort.incrementDisbursementFailure();
+                    }
+                })
+                .then();
     }
 
     private Mono<Void> handleDisbursementSuccess(
@@ -113,24 +149,33 @@ public class DisbursementConsumer {
                                                                     + response.getTransactionId())
                                                     .thenReturn(updated));
                                 }))
+                .doOnNext(updatedLoan -> {
+                    if (updatedLoan.getStatus() == LoanStatus.DISBURSED) {
+                        metricsPort.incrementDisbursementSuccess();
+                    }
+                })
                 .flatMap(updatedLoan -> {
                     if (updatedLoan.getStatus() == LoanStatus.ACTIVE) {
-                        return Mono.empty();
+                        return queueDisbursementNotification(updatedLoan, event.correlationId());
                     }
-                    return notificationPort.send(new NotificationRequest(
-                                    updatedLoan.getCustomerId(),
-                                    "LOAN_DISBURSED",
-                                    "EMAIL",
-                                    "Your loan has been disbursed."))
-                            .doOnError(error -> log.warn(
-                                    "action=notification_failed loanId={} correlationId={} errorType={}",
-                                    updatedLoan.getId(),
-                                    event.correlationId(),
-                                    error.getClass().getSimpleName()))
-                            .onErrorResume(error -> Mono.empty())
-                            .then(repaymentScheduleService.generateSchedule(updatedLoan.getId()))
-                            .doOnSuccess(ignored -> metricsPort.incrementDisbursementSuccess());
+                    return repaymentScheduleService.generateSchedule(updatedLoan.getId())
+                            .then(queueDisbursementNotification(updatedLoan, event.correlationId()));
                 });
+    }
+
+    private Mono<Void> queueDisbursementNotification(Loan loan, UUID correlationId) {
+        UUID notificationId = UUID.nameUUIDFromBytes(
+                (loan.getId() + ":LOAN_DISBURSED").getBytes(StandardCharsets.UTF_8));
+        return outboxEventPort.append(
+                "LOAN_NOTIFICATION_REQUESTED",
+                loan.getId(),
+                correlationId,
+                Map.of(
+                        "notificationId", notificationId.toString(),
+                        "customerId", loan.getCustomerId().toString(),
+                        "type", "LOAN_DISBURSED",
+                        "channel", "EMAIL",
+                        "message", "Your loan has been disbursed."));
     }
 
     private DisbursementEvent toDisbursementEvent(

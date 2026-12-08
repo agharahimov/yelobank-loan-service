@@ -20,6 +20,18 @@ public interface LoanR2dbcRepository extends R2dbcRepository<LoanEntity, UUID> {
      */
     Flux<LoanEntity> findByCustomerId(UUID customerId);
 
+    @Query("SELECT * FROM loans WHERE customer_id = :customerId ORDER BY created_at DESC LIMIT :limit OFFSET :offset")
+    Flux<LoanEntity> findCustomerLoans(UUID customerId, int limit, long offset);
+
+    @Query("SELECT COUNT(*) FROM loans WHERE customer_id = :customerId")
+    Mono<Long> countByCustomerId(UUID customerId);
+
+    @Query("SELECT * FROM loans WHERE status = :status ORDER BY created_at ASC LIMIT :limit OFFSET :offset")
+    Flux<LoanEntity> findByStatusPage(String status, int limit, long offset);
+
+    @Query("SELECT COUNT(*) FROM loans WHERE status = :status")
+    Mono<Long> countByStatus(String status);
+
     /**
      * Find loan by correlation ID (for idempotency).
      */

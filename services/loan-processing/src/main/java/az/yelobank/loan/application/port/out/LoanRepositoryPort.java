@@ -31,6 +31,14 @@ public interface LoanRepositoryPort {
      */
     Flux<Loan> findByCustomerId(UUID customerId);
 
+    Flux<Loan> findCustomerLoans(UUID customerId, int limit, long offset);
+
+    Mono<Long> countByCustomerId(UUID customerId);
+
+    Flux<Loan> findByStatusPage(String status, int limit, long offset);
+
+    Mono<Long> countByStatus(String status);
+
     /**
      * Find loan by correlation ID (for idempotency).
      */

@@ -4,10 +4,19 @@ server:
 spring:
   application:
     name: mock-core-banking
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/yelobank}
+    username: ${SPRING_DATASOURCE_USERNAME:yelobank}
+    password: ${SPRING_DATASOURCE_PASSWORD:yelobank}
+  flyway:
+    default-schema: mock_core_banking
+    schemas: mock_core_banking
 
 mock:
   cbs:
     fail: ${MOCK_CBS_FAIL:false}
+    failure-mode: ${MOCK_CBS_FAILURE_MODE:NONE}
+    transient-failures: ${MOCK_CBS_TRANSIENT_FAILURES:0}
     delay-ms: ${MOCK_DELAY_MS:300}
 
 management:

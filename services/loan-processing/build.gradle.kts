@@ -21,7 +21,9 @@ dependencies {
     // PostgreSQL R2DBC driver
     implementation("org.postgresql:r2dbc-postgresql")
     runtimeOnly("org.postgresql:postgresql")
-    runtimeOnly("io.netty:netty-resolver-dns-native-macos:4.1.109.Final:osx-aarch_64")
+    runtimeOnly("io.netty:netty-resolver-dns-native-macos") {
+        artifact { classifier = "osx-aarch_64" }
+    }
 
     // Flyway (Database migration)
     implementation("org.flywaydb:flyway-core:9.22.3")

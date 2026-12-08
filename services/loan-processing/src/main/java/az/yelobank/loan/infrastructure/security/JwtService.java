@@ -44,6 +44,7 @@ public class JwtService {
     public String generateRefreshToken(UUID customerId) {
         Instant now = Instant.now();
         return Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(customerId.toString())
                 .claim("type", "refresh")
                 .issuedAt(Date.from(now))

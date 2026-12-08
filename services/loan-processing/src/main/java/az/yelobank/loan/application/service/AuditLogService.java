@@ -37,7 +37,10 @@ public class AuditLogService {
         entity.setAsNew();
 
         return auditLogRepository.save(entity)
-                .doOnSuccess(saved -> log.debug("Audit log saved for loan={} transition {} -> {}", loanId, entity.getPreviousStatus(), entity.getNewStatus()))
+                .doOnSuccess(saved -> log.debug(
+                        "Audit log saved for transition {} -> {}",
+                        entity.getPreviousStatus(),
+                        entity.getNewStatus()))
                 .then();
     }
 }

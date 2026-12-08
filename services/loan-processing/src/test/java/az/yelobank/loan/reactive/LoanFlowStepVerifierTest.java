@@ -454,6 +454,7 @@ class LoanFlowStepVerifierTest {
     @Test
     void shouldHandleMultipleErrorsWithOnErrorContinue() {
         // Given
+        AtomicInteger handledErrors = new AtomicInteger();
         Flux<Integer> numbers = Flux.just(1, 2, 3, 4, 5)
                 .map(i -> {
                     if (i == 3 || i == 5) {
@@ -461,7 +462,7 @@ class LoanFlowStepVerifierTest {
                     }
                     return i * 2;
                 })
-                .onErrorContinue((error, value) -> System.out.println("Error at " + value + ": " + error.getMessage()));
+                .onErrorContinue((error, value) -> handledErrors.incrementAndGet());
 
         // When & Then
         StepVerifier.create(numbers)
@@ -469,6 +470,7 @@ class LoanFlowStepVerifierTest {
                 .expectNext(4)
                 .expectNext(8)
                 .verifyComplete();
+        assertEquals(2, handledErrors.get());
     }
 
     @Test

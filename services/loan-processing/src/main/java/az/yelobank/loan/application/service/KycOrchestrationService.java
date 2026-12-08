@@ -130,12 +130,11 @@ public class KycOrchestrationService {
                 .doOnNext(updatedLoan -> {
                     if (updatedLoan.getStatus() == LoanStatus.KYC_PASSED) {
                         metricsPort.incrementKycPassed();
-                        log.info("action=kyc_completed loanId={} result=PASSED correlationId={}",
-                                updatedLoan.getId(), updatedLoan.getCorrelationId());
+                        log.info("action=kyc_completed result=PASSED");
                     } else if (updatedLoan.getStatus() == LoanStatus.PENDING_MANUAL_REVIEW) {
                         metricsPort.incrementKycFailed();
-                        log.info("action=kyc_completed loanId={} result=REVIEW_REQUIRED correlationId={}",
-                                updatedLoan.getId(), updatedLoan.getCorrelationId());
+                        metricsPort.incrementKycManualReview();
+                        log.info("action=kyc_completed result=REVIEW_REQUIRED");
                     }
                 });
     }

@@ -35,7 +35,7 @@ public enum LoanStatus {
             case KYC_PASSED -> next == DOCUMENTS_SIGNED;
             case DOCUMENTS_SIGNED -> next == APPROVED;
             case APPROVED -> next == DISBURSED || next == DISBURSED_FAILED;
-            case DISBURSED_FAILED -> next == DISBURSED;
+            case DISBURSED_FAILED -> next == APPROVED || next == DISBURSED;
             case DISBURSED -> next == ACTIVE;
             case REJECTED, ACTIVE -> false;
         };

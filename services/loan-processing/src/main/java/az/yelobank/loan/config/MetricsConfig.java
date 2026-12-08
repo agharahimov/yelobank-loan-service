@@ -4,7 +4,6 @@ import az.yelobank.loan.infrastructure.persistence.repository.OutboxR2dbcReposit
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
-import io.micrometer.core.instrument.Timer;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Bean;
@@ -71,22 +70,6 @@ public class MetricsConfig {
     }
 
     @Bean
-    public Counter offerGeneratedCounter(MeterRegistry registry) {
-        return Counter.builder("yelobank.offers.generated")
-                .description("Total loan offers generated")
-                .tag("type", "business")
-                .register(registry);
-    }
-
-    @Bean
-    public Counter offerAcceptedCounter(MeterRegistry registry) {
-        return Counter.builder("yelobank.offers.accepted")
-                .description("Total loan offers accepted by customers")
-                .tag("type", "business")
-                .register(registry);
-    }
-
-    @Bean
     public Counter kycPassedCounter(MeterRegistry registry) {
         return Counter.builder("yelobank.kyc.passed")
                 .description("KYC verifications that passed")
@@ -106,14 +89,6 @@ public class MetricsConfig {
     public Counter kycManualReviewCounter(MeterRegistry registry) {
         return Counter.builder("yelobank.kyc.manual_review")
                 .description("KYC verifications requiring manual review")
-                .tag("type", "business")
-                .register(registry);
-    }
-
-    @Bean
-    public Counter documentsSignedCounter(MeterRegistry registry) {
-        return Counter.builder("yelobank.documents.signed")
-                .description("Total loan documents signed")
                 .tag("type", "business")
                 .register(registry);
     }
@@ -150,14 +125,6 @@ public class MetricsConfig {
                 .register(registry);
     }
 
-    @Bean
-    public Counter repaymentScheduleGeneratedCounter(MeterRegistry registry) {
-        return Counter.builder("yelobank.repayment.schedule.generated")
-                .description("Total repayment schedules generated")
-                .tag("type", "business")
-                .register(registry);
-    }
-
     // Gauges for Current State
     @Bean
     public Gauge outboxPendingGauge(MeterRegistry registry,
@@ -174,39 +141,6 @@ public class MetricsConfig {
                 .subscribe(count -> pendingCount.set(count),
                         err -> log.error("Gauge update failed", err));
         return gauge;
-    }
-
-    // Timers for Performance Tracking
-    @Bean
-    public Timer creditScoreTimer(MeterRegistry registry) {
-        return Timer.builder("yelobank.credit.score.duration")
-                .description("Time taken to retrieve credit score")
-                .tag("type", "performance")
-                .register(registry);
-    }
-
-    @Bean
-    public Timer kycVerificationTimer(MeterRegistry registry) {
-        return Timer.builder("yelobank.kyc.verification.duration")
-                .description("Time taken for KYC verification")
-                .tag("type", "performance")
-                .register(registry);
-    }
-
-    @Bean
-    public Timer disbursementTimer(MeterRegistry registry) {
-        return Timer.builder("yelobank.disbursement.duration")
-                .description("Time taken for CBS disbursement")
-                .tag("type", "performance")
-                .register(registry);
-    }
-
-    @Bean
-    public Timer loanProcessingTimer(MeterRegistry registry) {
-        return Timer.builder("yelobank.loan.processing.duration")
-                .description("Total time from application to activation")
-                .tag("type", "performance")
-                .register(registry);
     }
 
     @PreDestroy

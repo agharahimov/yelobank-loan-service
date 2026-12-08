@@ -65,7 +65,7 @@ public class KycController {
         double score = failed ? 0.60d : 0.91d;
         String status = failed ? "FAILED" : "VERIFIED";
 
-        log.info("KYC decision: status={}, score={}", status, score);
+        log.info("KYC decision: status={}", status);
 
         return KycVerificationResponse.builder()
                 .matchScore(score)

@@ -44,11 +44,11 @@ public class CoreBankingWebClient implements CoreBankingPort {
     public Mono<DisbursementResponse> disburse(DisbursementRequest request) {
         // Validate idempotency key is present for safe retry
         if (request.getIdempotencyKey() == null) {
-            log.error("CRITICAL: Disbursement request missing idempotencyKey. This could cause duplicate disbursements on retry.");
+            log.error("action=disbursement_request_invalid reason=missing_idempotency_key");
             return Mono.error(new IllegalStateException("Idempotency key is required for disbursement"));
         }
 
-        log.debug("Calling Core Banking disburse with idempotencyKey: {}", request.getIdempotencyKey());
+        log.debug("action=core_banking_disbursement_requested");
 
         return webClient.post()
                 .uri("/disburse")

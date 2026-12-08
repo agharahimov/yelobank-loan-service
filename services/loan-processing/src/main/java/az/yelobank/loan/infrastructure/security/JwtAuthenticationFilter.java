@@ -44,7 +44,7 @@ public class JwtAuthenticationFilter implements WebFilter {
     @Override
     public @NonNull Mono<Void> filter(@NonNull ServerWebExchange exchange, @NonNull WebFilterChain chain) {
         String path = exchange.getRequest().getURI().getPath();
-        log.debug("Internal Loan Service Filter - Processing path: {}", path);
+        log.debug("action=loan_service_authentication");
         if (isPublicPath(path)) {
             return chain.filter(exchange);
         }

@@ -37,8 +37,7 @@ public class ScoringResultConsumer {
         int score = eventReader.requiredInteger(event, "creditScore");
 
         if (score < 500) {
-            log.info("action=offer_generation_skipped loanId={} reason=score_below_threshold correlationId={}",
-                    loanId, correlationId);
+            log.info("action=offer_generation_skipped reason=score_below_threshold");
             return;
         }
 
@@ -49,7 +48,6 @@ public class ScoringResultConsumer {
             throw new InvalidKafkaEventException("Scoring event did not produce or identify an offer");
         }
 
-        log.info("action=offer_generation_event_processed loanId={} offerId={} correlationId={}",
-                loanId, offer.getId(), correlationId);
+        log.info("action=offer_generation_event_processed");
     }
 }

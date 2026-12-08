@@ -27,6 +27,7 @@ public class OutboxRelayScheduler {
     private static final String TOPIC_LOAN_APPROVALS = "loan-approvals";
     private static final String TOPIC_SCORING_RESULTS = "scoring-results";
     private static final String TOPIC_LOAN_OFFERS = "loan-offers";
+    private static final String TOPIC_LOAN_NOTIFICATIONS = "loan-notifications";
 
     private final OutboxR2dbcRepository outboxRepository;
     private final KafkaTemplate<String, String> kafkaTemplate;
@@ -35,34 +36,34 @@ public class OutboxRelayScheduler {
     private final AtomicBoolean relayRunning = new AtomicBoolean();
 
     @Scheduled(fixedDelayString = "${outbox.relay.fixed-delay:5000}")
-    public void relayPendingEvents() {
-        relayPendingEventsOnce().subscribe(
-                null,
-                err -> log.error("action=outbox_relay_failed errorType={}", err.getClass().getSimpleName(), err));
+    public Mono<Void> relayPendingEvents() {
+        return relayPendingEventsOnce()
+                .doOnError(error -> log.error(
+                        "action=outbox_relay_failed errorType={}", error.getClass().getSimpleName()))
+                .onErrorResume(error -> Mono.empty());
     }
 
     public Mono<Void> relayPendingEventsOnce() {
-        if (!relayRunning.compareAndSet(false, true)) {
-            return Mono.empty();
-        }
+        return Mono.defer(() -> {
+            if (!relayRunning.compareAndSet(false, true)) {
+                return Mono.empty();
+            }
 
-        return outboxRepository.findByPublishedAtIsNull()
-                .concatMap(event -> publishAndMark(event)
-                        .onErrorResume(error -> {
-                            meterRegistry.counter(
-                                    "loan.outbox.publish.failures",
-                                    "event_type",
-                                    event.getEventType()).increment();
-                            log.error("action=outbox_publish_failed eventId={} aggregateId={} eventType={} errorType={}",
-                                    event.getId(),
-                                    event.getAggregateId(),
-                                    event.getEventType(),
-                                    error.getClass().getSimpleName(),
-                                    error);
-                            return Mono.empty();
-                        }))
-                .then()
-                .doFinally(signal -> relayRunning.set(false));
+            return outboxRepository.findByPublishedAtIsNull()
+                    .concatMap(event -> Mono.defer(() -> publishAndMark(event))
+                            .onErrorResume(error -> {
+                                meterRegistry.counter(
+                                        "loan.outbox.publish.failures",
+                                        "event_type",
+                                        event.getEventType()).increment();
+                                log.error("action=outbox_publish_failed eventType={} errorType={}",
+                                        event.getEventType(),
+                                        error.getClass().getSimpleName());
+                                return Mono.empty();
+                            }))
+                    .then()
+                    .doFinally(signal -> relayRunning.set(false));
+        });
     }
 
     private Mono<Void> publishAndMark(OutboxEventEntity event) {
@@ -82,9 +83,11 @@ public class OutboxRelayScheduler {
                     event.setPublishedAt(LocalDateTime.now());
                     return outboxRepository.save(event).then();
                 }))
-                .doOnSuccess(v -> log.info(
-                        "action=outbox_published eventId={} eventType={} aggregateId={}",
-                        event.getId(), event.getEventType(), event.getAggregateId()));
+                .doOnSuccess(ignored -> {
+                    meterRegistry.counter("loan.outbox.publish.success", "event_type", event.getEventType())
+                            .increment();
+                    log.info("action=outbox_published eventType={}", event.getEventType());
+                });
     }
 
     private String topicFor(String eventType) {
@@ -93,6 +96,7 @@ public class OutboxRelayScheduler {
             case "LOAN_SCORING_COMPLETED" -> TOPIC_SCORING_RESULTS;
             case "LOAN_OFFER_GENERATED" -> TOPIC_LOAN_OFFERS;
             case "LOAN_APPROVED" -> TOPIC_LOAN_APPROVALS;
+            case "LOAN_NOTIFICATION_REQUESTED" -> TOPIC_LOAN_NOTIFICATIONS;
             default -> throw new IllegalArgumentException("Unsupported outbox event type: " + eventType);
         };
     }

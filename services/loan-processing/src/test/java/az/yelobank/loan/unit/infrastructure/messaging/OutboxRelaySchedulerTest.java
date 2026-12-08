@@ -88,6 +88,23 @@ class OutboxRelaySchedulerTest {
                         .count());
     }
 
+    @Test
+    void shouldContinuePublishingAfterAnUnsupportedEvent() {
+        OutboxEventEntity unsupported = event();
+        unsupported.setEventType("UNSUPPORTED");
+        OutboxEventEntity valid = event();
+        when(outboxRepository.findByPublishedAtIsNull()).thenReturn(Flux.just(unsupported, valid));
+        when(kafkaTemplate.send(org.mockito.ArgumentMatchers.<ProducerRecord<String, String>>any()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        when(outboxRepository.save(valid)).thenReturn(reactor.core.publisher.Mono.just(valid));
+
+        StepVerifier.create(scheduler.relayPendingEventsOnce()).verifyComplete();
+
+        assertNull(unsupported.getPublishedAt());
+        assertNotNull(valid.getPublishedAt());
+        verify(outboxRepository).save(valid);
+    }
+
     private OutboxEventEntity event() {
         UUID aggregateId = UUID.randomUUID();
         UUID correlationId = UUID.randomUUID();

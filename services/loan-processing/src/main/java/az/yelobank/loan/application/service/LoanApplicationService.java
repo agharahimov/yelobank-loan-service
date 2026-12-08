@@ -52,8 +52,7 @@ public class LoanApplicationService {
                                 createNewLoan(customerId, idempotencyKey, fingerprint, request))
                         .doOnNext(response -> {
                             metricsPort.incrementLoanApplicationsReceived();
-                            log.info("action=loan_submitted loanId={} customerId={} correlationId={}",
-                                    response.getId(), response.getCustomerId(), response.getCorrelationId());
+                            log.info("action=loan_submitted");
                         })
                         .onErrorResume(DataIntegrityViolationException.class, error ->
                                 idempotencyPort.findByCustomerIdAndKey(customerId, idempotencyKey)

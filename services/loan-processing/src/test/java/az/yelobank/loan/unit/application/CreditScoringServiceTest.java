@@ -120,6 +120,9 @@ class CreditScoringServiceTest {
 
         verify(customerProfilePort).findFinCodeById(customerId);
         verify(creditBureauPort).getCreditScore(finCode);
+        verify(metricsPort).incrementCreditScoreRequests();
+        verify(metricsPort).incrementCreditScoreSuccess();
+        verify(metricsPort, never()).incrementCreditScoreFailed();
         verify(outboxEventPort).append(
                 eq("LOAN_SCORING_COMPLETED"), eq(loanId), eq(pendingLoan.getCorrelationId()), anyMap());
         verify(metricsPort, never()).incrementLoanRejected();
@@ -160,6 +163,7 @@ class CreditScoringServiceTest {
                 .verifyComplete();
 
         verify(outboxEventPort, never()).append(anyString(), any(), any(), anyMap());
+        verify(metricsPort).incrementCreditScoreFailed();
         verify(auditLogService).logStatusChange(
                 loanId, LoanStatus.PENDING, LoanStatus.SCORING_FAILED, "SYSTEM",
                 pendingLoan.getCorrelationId(), "Credit scoring could not be completed");

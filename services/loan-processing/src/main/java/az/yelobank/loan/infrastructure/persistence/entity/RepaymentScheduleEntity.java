@@ -48,6 +48,9 @@ public class RepaymentScheduleEntity implements Persistable<UUID> {
     @Column("total_amount")
     private BigDecimal totalAmount;
 
+    @Column("remaining_principal")
+    private BigDecimal remainingPrincipal;
+
     @Column("status")
     @Builder.Default
     private String status = "PENDING";

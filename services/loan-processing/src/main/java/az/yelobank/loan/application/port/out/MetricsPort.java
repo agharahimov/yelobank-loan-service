@@ -19,6 +19,14 @@ public interface MetricsPort {
 
     void incrementKycFailed();
 
+    void incrementKycManualReview();
+
+    void incrementCreditScoreRequests();
+
+    void incrementCreditScoreSuccess();
+
+    void incrementCreditScoreFailed();
+
     void incrementDisbursementSuccess();
 
     void incrementDisbursementFailure();

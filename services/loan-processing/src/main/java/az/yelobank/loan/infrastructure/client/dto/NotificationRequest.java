@@ -13,6 +13,7 @@ import java.util.UUID;
 @AllArgsConstructor
 public class NotificationRequest {
 
+    private UUID idempotencyKey;
     private UUID customerId;
     private String type;
     private String channel;
