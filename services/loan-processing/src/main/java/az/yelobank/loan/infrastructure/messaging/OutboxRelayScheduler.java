@@ -23,6 +23,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class OutboxRelayScheduler {
 
+    private static final String TOPIC_LOAN_APPLICATIONS = "loan-applications";
     private static final String TOPIC_LOAN_APPROVALS = "loan-approvals";
 
     private final OutboxR2dbcRepository outboxRepository;
@@ -42,7 +43,7 @@ public class OutboxRelayScheduler {
 
     private Mono<Void> publishAndMark(OutboxEventEntity event) {
         ProducerRecord<String, String> record = new ProducerRecord<>(
-                TOPIC_LOAN_APPROVALS,
+                topicFor(event.getEventType()),
                 event.getAggregateId().toString(),
                 event.getPayload().asString()
         );
@@ -62,6 +63,14 @@ public class OutboxRelayScheduler {
                 .doOnError(err -> log.error(
                         "action=outbox_publish_failed loanId={} error={}",
                         event.getAggregateId(), err.getMessage()));
+    }
+
+    private String topicFor(String eventType) {
+        return switch (eventType) {
+            case "LOAN_APPLICATION_RECEIVED" -> TOPIC_LOAN_APPLICATIONS;
+            case "LOAN_APPROVED" -> TOPIC_LOAN_APPROVALS;
+            default -> throw new IllegalArgumentException("Unsupported outbox event type: " + eventType);
+        };
     }
 
     private String extractCorrelationId(String payload) {

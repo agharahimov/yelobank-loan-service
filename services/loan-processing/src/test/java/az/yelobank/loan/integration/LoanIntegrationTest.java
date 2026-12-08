@@ -2,6 +2,12 @@ package az.yelobank.loan.integration;
 
 import az.yelobank.loan.infrastructure.persistence.entity.CustomerEntity;
 import az.yelobank.loan.infrastructure.persistence.entity.LoanEntity;
+import az.yelobank.loan.application.port.out.LoanIdempotencyPort;
+import az.yelobank.loan.application.service.LoanApplicationService;
+import az.yelobank.loan.domain.exception.IdempotencyConflictException;
+import az.yelobank.loan.infrastructure.persistence.repository.OutboxR2dbcRepository;
+import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
+import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -29,6 +35,8 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
+import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -91,6 +99,8 @@ class LoanIntegrationTest {
         registry.add("spring.r2dbc.username", () -> "postgres");
         registry.add("spring.r2dbc.password", () -> "postgres");
         registry.add("spring.flyway.url", () -> "jdbc:postgresql://" + postgres.getHost() + ":" + postgres.getFirstMappedPort() + "/yelobank");
+        registry.add("spring.flyway.user", postgres::getUsername);
+        registry.add("spring.flyway.password", postgres::getPassword);
         registry.add("spring.kafka.bootstrap-servers", () -> kafka.getBootstrapServers());
     }
 
@@ -124,6 +134,15 @@ class LoanIntegrationTest {
     private az.yelobank.loan.infrastructure.persistence.repository.LoanR2dbcRepository loanRepository;
 
     @Autowired
+    private LoanApplicationService loanApplicationService;
+
+    @Autowired
+    private LoanIdempotencyPort loanIdempotencyPort;
+
+    @Autowired
+    private OutboxR2dbcRepository outboxRepository;
+
+    @Autowired
     private az.yelobank.loan.application.port.out.EventPublisherPort eventPublisher;
 
     @Autowired
@@ -133,8 +152,7 @@ class LoanIntegrationTest {
         try {
             return mono.block(Duration.ofSeconds(5));
         } catch (Exception e) {
-            e.printStackTrace();
-            throw e;
+            throw new IllegalStateException("Integration operation failed", e);
         }
     }
 
@@ -163,7 +181,7 @@ class LoanIntegrationTest {
                 .amount(new java.math.BigDecimal("1000.00"))
                 .termMonths(12)
                 .purpose("TEST_LOAN")
-                .status("SUBMITTED")
+                .status("PENDING")
                 .correlationId(UUID.randomUUID())
                 .createdAt(LocalDateTime.now())
                 .updatedAt(LocalDateTime.now())
@@ -215,14 +233,84 @@ class LoanIntegrationTest {
     }
 
     @Test
-    void creditScoring_endToEnd_finPrefixDeterminesOutcome() throws Exception {
-        System.out.println("=== Starting credit scoring integration test ===");
+    void durableIdempotency_shouldBeCustomerScopedAndReplayOriginalResponse() {
+        CustomerEntity firstCustomer = saveCustomer();
+        CustomerEntity secondCustomer = saveCustomer();
+        UUID sharedKey = UUID.randomUUID();
+        LoanApplicationRequest request =
+                new LoanApplicationRequest(new java.math.BigDecimal("5000.00"), 12, "Synthetic integration loan");
 
-        // Create customer with FIN prefix that triggers PASS (FIN77)
+        LoanResponse first = blockOrThrow(loanApplicationService.submitApplication(
+                firstCustomer.getId(), sharedKey, request));
+        LoanResponse replay = blockOrThrow(loanApplicationService.submitApplication(
+                firstCustomer.getId(), sharedKey, request));
+        LoanResponse secondCustomerLoan = blockOrThrow(loanApplicationService.submitApplication(
+                secondCustomer.getId(), sharedKey, request));
+
+        assertEquals(first.getId(), replay.getId());
+        assertEquals("PENDING", replay.getStatus());
+        assertNotEquals(first.getId(), secondCustomerLoan.getId());
+        assertEquals(1L, loanRepository.findByCustomerId(firstCustomer.getId())
+                .filter(loan -> loan.getId().equals(first.getId()))
+                .count()
+                .block(Duration.ofSeconds(5)));
+        var storedRecord = loanIdempotencyPort.findByCustomerIdAndKey(firstCustomer.getId(), sharedKey)
+                .block(Duration.ofSeconds(5));
+        assertNotNull(storedRecord);
+        assertTrue(storedRecord.responseBody().contains(first.getId().toString()));
+        assertTrue(outboxRepository.findByAggregateId(first.getId())
+                .filter(event -> "LOAN_APPLICATION_RECEIVED".equals(event.getEventType()))
+                .hasElements()
+                .block(Duration.ofSeconds(5)));
+
+        LoanApplicationRequest changedRequest =
+                new LoanApplicationRequest(new java.math.BigDecimal("5100.00"), 12, "Synthetic integration loan");
+        StepVerifier.create(loanApplicationService.submitApplication(firstCustomer.getId(), sharedKey, changedRequest))
+                .expectError(IdempotencyConflictException.class)
+                .verify(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void durableIdempotency_shouldPreventConcurrentDuplicateLoans() {
+        CustomerEntity customer = saveCustomer();
+        UUID key = UUID.randomUUID();
+        LoanApplicationRequest request =
+                new LoanApplicationRequest(new java.math.BigDecimal("3000.00"), 24, "Concurrent integration loan");
+
+        var responses = Mono.zip(
+                loanApplicationService.submitApplication(customer.getId(), key, request),
+                loanApplicationService.submitApplication(customer.getId(), key, request)
+        ).block(Duration.ofSeconds(20));
+
+        assertNotNull(responses);
+        assertEquals(responses.getT1().getId(), responses.getT2().getId());
+        assertEquals(1L, loanRepository.findByCustomerId(customer.getId())
+                .count()
+                .block(Duration.ofSeconds(5)));
+    }
+
+    private CustomerEntity saveCustomer() {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        CustomerEntity customer = new CustomerEntity();
+        customer.setId(UUID.randomUUID());
+        customer.setFullName("Synthetic Integration User");
+        customer.setFinCode("TEST" + suffix.substring(0, 12));
+        customer.setEmail("integration-" + suffix + "@example.com");
+        customer.setPhone("+994500000000");
+        customer.setPasswordHash("encodedPassword");
+        customer.setRole("CUSTOMER");
+        customer.setCreatedAt(LocalDateTime.now());
+        customer.setAsNew();
+        return blockOrThrow(customerRepository.save(customer));
+    }
+
+    @Test
+    void manualKafkaEvent_shouldNotIncludeFinCode() throws Exception {
+        // Create a customer and loan fixture for an event payload test.
         CustomerEntity customer = new CustomerEntity();
         customer.setId(UUID.randomUUID());
         customer.setFullName("Scoring Test User");
-        customer.setFinCode("FIN77-DETERMINISTIC");
+        customer.setFinCode("FIN77DETERMINISTIC");
         customer.setEmail("scoring-int-" + System.currentTimeMillis() + "@example.com");
         customer.setPhone("+99411111111");
         customer.setPasswordHash("encodedPassword");
@@ -232,16 +320,13 @@ class LoanIntegrationTest {
 
         CustomerEntity savedCustomer = blockOrThrow(customerRepository.save(customer));
         assertNotNull(savedCustomer);
-        System.out.println("Created customer with ID: " + savedCustomer.getId() + ", FIN: " + savedCustomer.getFinCode());
-
-        // Create loan in SUBMITTED status
         LoanEntity loan = LoanEntity.builder()
                 .id(UUID.randomUUID())
                 .customerId(savedCustomer.getId())
                 .amount(new java.math.BigDecimal("500.00"))
                 .termMonths(6)
                 .purpose("SCORING_TEST")
-                .status("SUBMITTED")
+                .status("PENDING")
                 .correlationId(UUID.randomUUID())
                 .createdAt(LocalDateTime.now())
                 .updatedAt(LocalDateTime.now())
@@ -249,9 +334,6 @@ class LoanIntegrationTest {
 
         LoanEntity savedLoan = blockOrThrow(loanRepository.save(loan));
         assertNotNull(savedLoan);
-        System.out.println("Created loan with ID: " + savedLoan.getId() + ", status: " + savedLoan.getStatus());
-
-        // Create Kafka producer and send event
         Properties producerProps = new Properties();
         producerProps.put("bootstrap.servers", kafka.getBootstrapServers());
         producerProps.put("key.serializer", StringSerializer.class.getName());
@@ -262,19 +344,13 @@ class LoanIntegrationTest {
             Map<String, Object> event = new HashMap<>();
             event.put("loanId", savedLoan.getId().toString());
             event.put("customerId", savedCustomer.getId().toString());
-            event.put("finCode", savedCustomer.getFinCode());
             event.put("eventType", "LOAN_APPLICATION_RECEIVED");
             event.put("timestamp", System.currentTimeMillis());
 
             String payload = objectMapper.writeValueAsString(event);
-            System.out.println("Sending Kafka event to topic 'loan-applications': " + payload);
-
             producer.send(new ProducerRecord<>("loan-applications", savedLoan.getId().toString(), payload)).get();
-            System.out.println("Kafka event sent successfully");
         }
 
-        // Debug: Check if message is in the topic
-        System.out.println("=== Verifying message is in loan-applications topic ===");
         Properties debugProps = new Properties();
         debugProps.put("bootstrap.servers", kafka.getBootstrapServers());
         debugProps.put("key.deserializer", StringDeserializer.class.getName());
@@ -287,19 +363,16 @@ class LoanIntegrationTest {
             Thread.sleep(2000);
             debugConsumer.seekToBeginning(debugConsumer.assignment());
             ConsumerRecords<String, String> records = debugConsumer.poll(Duration.ofMillis(2000));
-            System.out.println("Messages in loan-applications topic: " + records.count());
             
             boolean found = false;
             for (ConsumerRecord<String, String> record : records) {
-                System.out.println("  Key: " + record.key() + ", Value: " + record.value());
                 if (record.value().contains(savedLoan.getId().toString())) {
                     found = true;
-                    System.out.println("Found matching message with loanId: " + savedLoan.getId());
+                    assertFalse(record.value().contains("\"finCode\""));
                     break;
                 }
             }
-            assertTrue(found, "Expected to find message with loanId in topic");
+            assertTrue(found, "Expected to find an identity-free event with the loanId in the topic");
         }
-        System.out.println("=== Test completed successfully ===");
     }
 }

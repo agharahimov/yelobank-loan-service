@@ -13,5 +13,7 @@ public interface OutboxR2dbcRepository extends R2dbcRepository<OutboxEventEntity
 
     Flux<OutboxEventEntity> findByPublishedAtIsNull();
 
+    Flux<OutboxEventEntity> findByAggregateId(UUID aggregateId);
+
     Mono<Long> countByPublishedAtIsNull();
 }

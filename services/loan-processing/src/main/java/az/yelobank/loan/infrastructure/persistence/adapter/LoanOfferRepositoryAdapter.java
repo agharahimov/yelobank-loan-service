@@ -25,14 +25,8 @@ public class LoanOfferRepositoryAdapter implements LoanOfferRepositoryPort {
         LocalDateTime now = LocalDateTime.now();
         offer.setCreatedAt(now);
         offer.setUpdatedAt(now);
-        // Map to entity first so we can mark it as new to force INSERT (Persistable pattern)
         var entity = mapper.toEntity(offer);
-        // mark as new so R2DBC inserts instead of trying to update a non-existing row
-        try {
-            entity.setAsNew();
-        } catch (NoSuchMethodError | RuntimeException ignore) {
-            // If mapper returned a different implementation without setAsNew, ignore
-        }
+        entity.setAsNew();
         return repository.save(entity)
                 .flatMap(e -> Mono.justOrEmpty(mapper.toDomain(e)));
     }
