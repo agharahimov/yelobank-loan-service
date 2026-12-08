@@ -24,8 +24,30 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
         with:
           validate-wrappers: true
+      - name: Docker environment
+        run: |
+          id
+          docker context show
+          if [ -S /var/run/docker.sock ]; then
+            ls -l /var/run/docker.sock
+          else
+            echo 'No Docker socket at /var/run/docker.sock'
+          fi
+          docker version || echo 'Docker client could not query the daemon'
+
       - name: Backend tests and JARs
+        id: backend
         run: ./gradlew test bootJar --no-daemon --max-workers=2 --console=plain
+      - name: Retain backend test reports on failure
+        if: failure() && steps.backend.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: backend-test-reports
+          path: |
+            services/*/build/reports/tests/test/
+            services/*/build/test-results/test/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 7
 
       - uses: actions/setup-node@v7
         with:

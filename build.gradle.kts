@@ -20,6 +20,7 @@ subprojects {
     apply(plugin = "io.spring.dependency-management")
 
     extra["netty.version"] = "4.1.141.Final"
+    extra["testcontainers.version"] = "1.21.4"
     configure<io.spring.gradle.dependencymanagement.dsl.DependencyManagementExtension> {
         dependencies {
             dependency("org.springframework.security:spring-security-crypto:6.3.10")
