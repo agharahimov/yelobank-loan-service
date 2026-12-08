@@ -71,7 +71,13 @@ async function request(path, { method = 'GET', body, key, token } = {}) {
   } else {
     payload = body instanceof FormData ? body : undefined;
   }
-  const response = await fetch(path, { method, headers, body: payload, signal: AbortSignal.timeout(25000) });
+  const send = () => fetch(path, { method, headers, body: payload, signal: AbortSignal.timeout(25000) });
+  let response = await send();
+  if (method === 'GET' && response.status === 429) {
+    await response.body?.cancel();
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    response = await send();
+  }
   const result = await response.json().catch(() => null);
   if (!response.ok) throw new ApiError(response.status, result);
   return result;
