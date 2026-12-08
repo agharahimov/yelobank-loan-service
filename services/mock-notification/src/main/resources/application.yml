@@ -14,12 +14,12 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus,metrics
+        include: health,prometheus
   endpoint:
     prometheus:
       enabled: true
     health:
-      show-details: always
+      show-details: never
   metrics:
     tags:
       application: mock-notification

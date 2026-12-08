@@ -1,0 +1,6 @@
+id_back.jpg
+id_front.jpg
+selfie.jpg
+.env
+.env.*
+!.env.example

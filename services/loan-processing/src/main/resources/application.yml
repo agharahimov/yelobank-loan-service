@@ -9,13 +9,19 @@ spring:
       host: ${SPRING_DATA_REDIS_HOST:redis}
       port: ${SPRING_DATA_REDIS_PORT:6379}
 
+  webflux:
+    multipart:
+      max-in-memory-size: 256KB
+      max-disk-usage-per-part: 5MB
+      max-parts: 5
+
   kafka:
     bootstrap-servers: ${SPRING_KAFKA_BOOTSTRAP_SERVERS:kafka:9092}
 
   r2dbc:
     url: ${SPRING_R2DBC_URL:r2dbc:postgresql://postgres:5432/yelobank}
-    username: postgres
-    password: postgres
+    username: ${SPRING_R2DBC_USERNAME}
+    password: ${SPRING_R2DBC_PASSWORD}
     pool:
       initial-size: 10
       max-size: 20
@@ -25,8 +31,8 @@ spring:
   flyway:
     enabled: true
     url: ${SPRING_FLYWAY_URL:jdbc:postgresql://postgres:5432/yelobank}
-    user: postgres
-    password: postgres
+    user: ${SPRING_FLYWAY_USER}
+    password: ${SPRING_FLYWAY_PASSWORD}
     locations: classpath:db/migration
     baselineOnMigrate: false
     outOfOrder: false
@@ -44,14 +50,14 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus,metrics,env,configprops
+        include: health,prometheus
       base-path: /actuator
   endpoint:
     prometheus:
       enabled: true
     health:
-      show-details: always
-      show-components: always
+      show-details: never
+      show-components: never
     metrics:
       enabled: true
   metrics:
@@ -113,11 +119,11 @@ resilience4j:
         ignoreExceptions:
           - java.lang.IllegalArgumentException
     instances:
-      creditBureauCircuitBreaker:
+      creditBureau:
         baseConfig: default
-      kycServiceCircuitBreaker:
+      kyc:
         baseConfig: default
-      coreBankingCircuitBreaker:
+      core-banking:
         baseConfig: default
   retry:
     configs:
@@ -177,7 +183,7 @@ logging:
 
 security:
   jwt:
-    secret: ${JWT_SECRET:change-me-to-a-very-long-secret-key-at-least-32-bytes}
+    secret: ${JWT_SECRET}
     access-ttl-minutes: 15
     refresh-ttl-days: 7
 
