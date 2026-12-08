@@ -17,6 +17,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.http.codec.multipart.FilePart;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
@@ -35,23 +36,28 @@ public class KycOrchestrationService {
     private final KycServicePort kycServicePort;
     private final AuditLogService auditLogService;
     private final MetricsPort metricsPort;
+    private final TransactionalOperator transactionalOperator;
 
     public Mono<LoanResponse> processKyc(UUID loanId,
                                          UUID customerId,
                                          FilePart selfie,
                                          FilePart documentFront,
                                          FilePart documentBack) {
-        return loanRepository.findById(loanId)
+        return transactionalOperator.transactional(loanRepository.findByIdForUpdate(loanId)
                 .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))
                 .flatMap(loan -> {
                     if (!customerId.equals(loan.getCustomerId())) {
                         return Mono.error(new AccessDeniedException("Not loan owner"));
+                    }
+                    if (loan.getStatus() == LoanStatus.KYC_PENDING) {
+                        return Mono.just(loan);
                     }
                     if (loan.getStatus() != LoanStatus.OFFER_ACCEPTED) {
                         return Mono.error(new InvalidLoanStateException("Loan must be in OFFER_ACCEPTED status before KYC"));
                     }
 
                     LoanStatus previousStatus = loan.getStatus();
+                    previousStatus.requireTransitionTo(LoanStatus.KYC_PENDING);
                     loan.setStatus(LoanStatus.KYC_PENDING);
                     loan.setUpdatedAt(LocalDateTime.now());
 
@@ -64,60 +70,73 @@ public class KycOrchestrationService {
                                     updatedLoan.getCorrelationId(),
                                     "KYC submitted by customer"
                             ).thenReturn(updatedLoan));
-                })
+                }))
                 .flatMap(loan -> customerRepository.findById(customerId)
                         .switchIfEmpty(Mono.error(new AccessDeniedException("Customer not found")))
                         .flatMap(customer -> kycServicePort.verify(selfie, documentFront, documentBack, customer.getFinCode())
-                                .flatMap(response -> applyKycOutcome(loan, response))))
+                                .flatMap(response -> applyKycOutcome(loan.getId(), response))))
                 .map(this::toResponse);
     }
 
-    private Mono<Loan> applyKycOutcome(Loan loan, KycVerificationResponse response) {
+    private Mono<Loan> applyKycOutcome(UUID loanId, KycVerificationResponse response) {
         double score = response.getMatchScore() != null ? response.getMatchScore() : 0.0d;
-        LoanStatus targetStatus = score >= KYC_THRESHOLD ? LoanStatus.KYC_PASSED : LoanStatus.KYC_FAILED;
-        String notes = score >= KYC_THRESHOLD ? "KYC passed" : "KYC failed";
+        return transactionalOperator.transactional(
+                        loanRepository.findByIdForUpdate(loanId)
+                                .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))
+                                .flatMap(loan -> {
+                                    if (loan.getStatus() != LoanStatus.KYC_PENDING) {
+                                        return Mono.just(loan);
+                                    }
 
-        LoanStatus previousStatus = loan.getStatus();
-        loan.setStatus(targetStatus);
-        loan.setUpdatedAt(LocalDateTime.now());
+                                    LoanStatus previousStatus = loan.getStatus();
+                                    LoanStatus targetStatus = score >= KYC_THRESHOLD
+                                            ? LoanStatus.KYC_PASSED
+                                            : LoanStatus.KYC_FAILED;
+                                    previousStatus.requireTransitionTo(targetStatus);
+                                    loan.setStatus(targetStatus);
+                                    loan.setUpdatedAt(LocalDateTime.now());
 
-        return loanRepository.update(loan)
-                .flatMap(updatedLoan -> auditLogService.logStatusChange(
-                        updatedLoan.getId(),
-                        previousStatus,
-                        targetStatus,
-                        "SYSTEM",
-                        updatedLoan.getCorrelationId(),
-                        notes
-                ).thenReturn(updatedLoan))
-                .flatMap(updatedLoan -> saveVerification(updatedLoan, response, score < KYC_THRESHOLD)
-                        .thenReturn(updatedLoan))
-                .flatMap(updatedLoan -> {
-                    if (score >= KYC_THRESHOLD) {
+                                    return loanRepository.update(loan)
+                                            .flatMap(updatedLoan -> auditLogService.logStatusChange(
+                                                            updatedLoan.getId(),
+                                                            previousStatus,
+                                                            targetStatus,
+                                                            "SYSTEM",
+                                                            updatedLoan.getCorrelationId(),
+                                                            score >= KYC_THRESHOLD ? "KYC passed" : "KYC failed")
+                                                    .then(saveVerification(updatedLoan, response, score < KYC_THRESHOLD))
+                                                    .thenReturn(updatedLoan))
+                                            .flatMap(updatedLoan -> {
+                                                if (score >= KYC_THRESHOLD) {
+                                                    return Mono.just(updatedLoan);
+                                                }
+
+                                                LoanStatus failedStatus = updatedLoan.getStatus();
+                                                failedStatus.requireTransitionTo(LoanStatus.PENDING_MANUAL_REVIEW);
+                                                updatedLoan.setStatus(LoanStatus.PENDING_MANUAL_REVIEW);
+                                                updatedLoan.setUpdatedAt(LocalDateTime.now());
+
+                                                return loanRepository.update(updatedLoan)
+                                                        .flatMap(manualReviewLoan -> auditLogService.logStatusChange(
+                                                                manualReviewLoan.getId(),
+                                                                failedStatus,
+                                                                LoanStatus.PENDING_MANUAL_REVIEW,
+                                                                "SYSTEM",
+                                                                manualReviewLoan.getCorrelationId(),
+                                                                "Manual review required: score below threshold")
+                                                                .thenReturn(manualReviewLoan));
+                                            });
+                                }))
+                .doOnNext(updatedLoan -> {
+                    if (updatedLoan.getStatus() == LoanStatus.KYC_PASSED) {
                         metricsPort.incrementKycPassed();
-                        log.info("action=kyc_completed loanId={} result=PASSED score={} correlationId={}",
-                                updatedLoan.getId(), score, updatedLoan.getCorrelationId());
-                        return Mono.just(updatedLoan);
+                        log.info("action=kyc_completed loanId={} result=PASSED correlationId={}",
+                                updatedLoan.getId(), updatedLoan.getCorrelationId());
+                    } else if (updatedLoan.getStatus() == LoanStatus.PENDING_MANUAL_REVIEW) {
+                        metricsPort.incrementKycFailed();
+                        log.info("action=kyc_completed loanId={} result=REVIEW_REQUIRED correlationId={}",
+                                updatedLoan.getId(), updatedLoan.getCorrelationId());
                     }
-
-                    LoanStatus failedStatus = updatedLoan.getStatus();
-                    updatedLoan.setStatus(LoanStatus.PENDING_MANUAL_REVIEW);
-                    updatedLoan.setUpdatedAt(LocalDateTime.now());
-
-                    return loanRepository.update(updatedLoan)
-                            .doOnSuccess(manualReviewLoan -> {
-                                metricsPort.incrementKycFailed();
-                                log.info("action=kyc_completed loanId={} result=FAILED score={} correlationId={}",
-                                        manualReviewLoan.getId(), score, manualReviewLoan.getCorrelationId());
-                            })
-                            .flatMap(manualReviewLoan -> auditLogService.logStatusChange(
-                                    manualReviewLoan.getId(),
-                                    failedStatus,
-                                    LoanStatus.PENDING_MANUAL_REVIEW,
-                                    "SYSTEM",
-                                    manualReviewLoan.getCorrelationId(),
-                                    "Manual review required: score below threshold"
-                            ).thenReturn(manualReviewLoan));
                 });
     }
 

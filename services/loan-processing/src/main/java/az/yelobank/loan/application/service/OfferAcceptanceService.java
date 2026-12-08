@@ -12,6 +12,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
@@ -28,9 +29,10 @@ public class OfferAcceptanceService {
     private final LoanRepositoryPort loanRepository;
     private final LoanOfferRepositoryPort offerRepository;
     private final AuditLogService auditLogService;
+    private final TransactionalOperator transactionalOperator;
 
     public Mono<LoanResponse> acceptOffer(UUID loanId, UUID customerId) {
-        return loanRepository.findById(loanId)
+        return transactionalOperator.transactional(loanRepository.findByIdForUpdate(loanId)
                 .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found: " + loanId)))
                 .flatMap(loan -> {
                     // Check loan ownership
@@ -42,6 +44,7 @@ public class OfferAcceptanceService {
                     if (loan.getStatus() != LoanStatus.OFFER_GENERATED) {
                         return Mono.error(new InvalidLoanStateException("Loan must be in OFFER_GENERATED status to accept offer"));
                     }
+                    LoanStatus.OFFER_GENERATED.requireTransitionTo(LoanStatus.OFFER_ACCEPTED);
 
                     // Get and validate the offer
                     return offerRepository.findByLoanId(loanId)
@@ -78,7 +81,7 @@ public class OfferAcceptanceService {
                                                 .thenReturn(updatedLoan))
                                         .map(this::mapToResponse);
                             });
-                })
+                }))
                 .onErrorMap(OptimisticLockingFailureException.class,
                         ex -> new InvalidLoanStateException("Concurrent update detected, please retry"));
     }

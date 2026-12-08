@@ -3,18 +3,16 @@ package az.yelobank.loan.application.service;
 import az.yelobank.loan.application.port.out.LoanIdempotencyPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.MetricsPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.IdempotencyConflictException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.domain.model.LoanIdempotencyRecord;
-import az.yelobank.loan.infrastructure.persistence.entity.OutboxEventEntity;
-import az.yelobank.loan.infrastructure.persistence.repository.OutboxR2dbcRepository;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import az.yelobank.loan.util.CorrelationIdHelper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.r2dbc.postgresql.codec.Json;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -27,7 +25,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDateTime;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -40,7 +37,7 @@ public class LoanApplicationService {
 
     private final LoanRepositoryPort loanRepository;
     private final LoanIdempotencyPort idempotencyPort;
-    private final OutboxR2dbcRepository outboxRepository;
+    private final OutboxEventPort outboxEventPort;
     private final AuditLogService auditLogService;
     private final ObjectMapper objectMapper;
     private final MetricsPort metricsPort;
@@ -112,21 +109,13 @@ public class LoanApplicationService {
     }
 
     private Mono<Void> saveApplicationEvent(Loan loan) {
-        Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("loanId", loan.getId().toString());
-        payload.put("customerId", loan.getCustomerId().toString());
-        payload.put("eventType", APPLICATION_EVENT);
-        payload.put("timestamp", System.currentTimeMillis());
-        payload.put("correlationId", loan.getCorrelationId().toString());
-
-        OutboxEventEntity event = new OutboxEventEntity();
-        event.setId(UUID.randomUUID());
-        event.setAggregateId(loan.getId());
-        event.setEventType(APPLICATION_EVENT);
-        event.setPayload(Json.of(serialize(payload)));
-        event.setCreatedAt(LocalDateTime.now());
-        event.setAsNew();
-        return outboxRepository.save(event).then();
+        return outboxEventPort.append(
+                APPLICATION_EVENT,
+                loan.getId(),
+                loan.getCorrelationId(),
+                Map.of(
+                        "loanId", loan.getId().toString(),
+                        "customerId", loan.getCustomerId().toString()));
     }
 
     private Mono<LoanResponse> replayOrReject(LoanIdempotencyRecord record, String fingerprint) {

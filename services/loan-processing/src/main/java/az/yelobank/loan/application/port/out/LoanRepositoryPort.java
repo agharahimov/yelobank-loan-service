@@ -22,6 +22,11 @@ public interface LoanRepositoryPort {
     Mono<Loan> findById(UUID id);
 
     /**
+     * Find a loan while holding a row lock inside the current reactive transaction.
+     */
+    Mono<Loan> findByIdForUpdate(UUID id);
+
+    /**
      * Find all loans for a customer.
      */
     Flux<Loan> findByCustomerId(UUID customerId);

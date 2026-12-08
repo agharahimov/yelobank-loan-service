@@ -2,6 +2,7 @@ package az.yelobank.loan.api;
 
 import az.yelobank.loan.infrastructure.web.controller.AdminController;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.model.Loan;
@@ -10,6 +11,7 @@ import az.yelobank.loan.infrastructure.security.JwtAuthenticationFilter;
 import az.yelobank.loan.infrastructure.security.SecurityConfig;
 import az.yelobank.loan.infrastructure.web.dto.request.ManualReviewRequest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.reactive.WebFluxTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -17,6 +19,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
 
@@ -25,6 +28,8 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.never;
@@ -45,10 +50,23 @@ class AdminControllerWebTest {
     private AuditLogService auditLogService;
 
     @MockBean
+    private OutboxEventPort outboxEventPort;
+
+    @MockBean
+    private TransactionalOperator transactionalOperator;
+
+    @MockBean
     private JwtService jwtService;
 
     private UUID loanId = UUID.randomUUID();
     private UUID customerId = UUID.randomUUID();
+
+    @BeforeEach
+    void setUp() {
+        when(transactionalOperator.transactional(any(Mono.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        when(outboxEventPort.append(anyString(), any(), any(), anyMap())).thenReturn(Mono.empty());
+    }
 
     private Loan createLoan(LoanStatus status) {
         Loan loan = new Loan();
@@ -70,7 +88,7 @@ class AdminControllerWebTest {
         Loan loan = createLoan(LoanStatus.PENDING_MANUAL_REVIEW);
         ManualReviewRequest request = new ManualReviewRequest("APPROVE", "Valid documents");
 
-        when(loanRepositoryPort.findById(eq(loanId))).thenReturn(Mono.just(loan));
+        when(loanRepositoryPort.findByIdForUpdate(eq(loanId))).thenReturn(Mono.just(loan));
         when(loanRepositoryPort.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), any(), any(), any())).thenReturn(Mono.empty());
 
@@ -90,7 +108,7 @@ class AdminControllerWebTest {
         Loan loan = createLoan(LoanStatus.PENDING_MANUAL_REVIEW);
         ManualReviewRequest request = new ManualReviewRequest("REJECT", "Insufficient documents");
 
-        when(loanRepositoryPort.findById(eq(loanId))).thenReturn(Mono.just(loan));
+        when(loanRepositoryPort.findByIdForUpdate(eq(loanId))).thenReturn(Mono.just(loan));
         when(loanRepositoryPort.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), any(), any(), any())).thenReturn(Mono.empty());
 
@@ -109,7 +127,7 @@ class AdminControllerWebTest {
     void shouldReturn404ForNonExistentLoan() {
         ManualReviewRequest request = new ManualReviewRequest("APPROVE", "Valid documents");
 
-        when(loanRepositoryPort.findById(eq(loanId))).thenReturn(Mono.empty());
+        when(loanRepositoryPort.findByIdForUpdate(eq(loanId))).thenReturn(Mono.empty());
 
         webTestClient.put()
                 .uri("/api/v1/admin/loans/{id}/review", loanId)
@@ -159,6 +177,6 @@ class AdminControllerWebTest {
                 .jsonPath("$.fieldErrors.decision").exists()
                 .jsonPath("$.fieldErrors.notes").exists();
 
-        verify(loanRepositoryPort, never()).findById(any());
+        verify(loanRepositoryPort, never()).findByIdForUpdate(any());
     }
 }

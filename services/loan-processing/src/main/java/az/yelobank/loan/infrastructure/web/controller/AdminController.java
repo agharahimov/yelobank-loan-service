@@ -1,6 +1,7 @@
 package az.yelobank.loan.infrastructure.web.controller;
 
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.InvalidLoanStateException;
@@ -18,13 +19,16 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
+import java.util.Map;
 import java.util.UUID;
 
 @Slf4j
@@ -36,6 +40,8 @@ public class AdminController {
 
     private final LoanRepositoryPort loanRepositoryPort;
     private final AuditLogService auditLogService;
+    private final OutboxEventPort outboxEventPort;
+    private final TransactionalOperator transactionalOperator;
 
     @PutMapping("/loans/{id}/review")
     @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'ADMIN')")
@@ -49,10 +55,10 @@ public class AdminController {
         String changedBy = resolveChangedBy(authentication);
         log.info("Manual review requested by {} for loan: {}", changedBy, id);
 
-        return loanRepositoryPort.findById(id)
+        return transactionalOperator.transactional(loanRepositoryPort.findByIdForUpdate(id)
                 .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))
                 .flatMap(loan -> applyManualReview(loan, request, changedBy))
-                .map(this::toLoanResponse);
+                .map(this::toLoanResponse));
     }
 
     private Mono<Loan> applyManualReview(Loan loan, ManualReviewRequest request, String changedBy) {
@@ -62,6 +68,7 @@ public class AdminController {
 
         LoanStatus previousStatus = LoanStatus.PENDING_MANUAL_REVIEW;
         LoanStatus newStatus = resolveDecision(request.getDecision());
+        previousStatus.requireTransitionTo(newStatus);
         loan.setStatus(newStatus);
 
         return loanRepositoryPort.update(loan)
@@ -73,6 +80,46 @@ public class AdminController {
                         updatedLoan.getCorrelationId(),
                         request.getNotes()
                 ).thenReturn(updatedLoan));
+    }
+
+    @PostMapping("/loans/{id}/retry-scoring")
+    @PreAuthorize("hasAnyRole('LOAN_OFFICER', 'ADMIN')")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(summary = "Retry loan scoring", description = "Queues a new scoring attempt for a pending or recoverably failed application.")
+    public Mono<LoanResponse> retryScoring(Authentication authentication, @PathVariable UUID id) {
+        String changedBy = resolveChangedBy(authentication);
+        return transactionalOperator.transactional(
+                loanRepositoryPort.findByIdForUpdate(id)
+                        .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))
+                        .flatMap(loan -> {
+                            if (loan.getStatus() == LoanStatus.SCORING_FAILED) {
+                                loan.getStatus().requireTransitionTo(LoanStatus.PENDING);
+                                loan.setStatus(LoanStatus.PENDING);
+                                return loanRepositoryPort.update(loan)
+                                        .flatMap(updated -> auditLogService.logStatusChange(
+                                                        updated.getId(),
+                                                        LoanStatus.SCORING_FAILED,
+                                                        LoanStatus.PENDING,
+                                                        changedBy,
+                                                        updated.getCorrelationId(),
+                                                        "Scoring retry queued")
+                                                .thenReturn(updated));
+                            }
+                            if (loan.getStatus() == LoanStatus.PENDING) {
+                                return Mono.just(loan);
+                            }
+                            return Mono.error(new InvalidLoanStateException(
+                                    "Only pending or scoring-failed loans can be retried"));
+                        })
+                        .flatMap(loan -> outboxEventPort.append(
+                                        "LOAN_APPLICATION_RECEIVED",
+                                        loan.getId(),
+                                        loan.getCorrelationId(),
+                                        Map.of(
+                                                "loanId", loan.getId().toString(),
+                                                "customerId", loan.getCustomerId().toString()))
+                                .thenReturn(loan))
+                        .map(this::toLoanResponse));
     }
 
     private LoanStatus resolveDecision(String decision) {

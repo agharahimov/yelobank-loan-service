@@ -1,8 +1,8 @@
 package az.yelobank.loan.unit.application;
 
-import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.LoanOfferRepositoryPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.application.service.OfferGenerationService;
 import az.yelobank.loan.domain.enums.LoanStatus;
@@ -15,6 +15,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -23,6 +24,9 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 /**
@@ -39,10 +43,13 @@ class OfferGenerationServiceTest {
     private LoanOfferRepositoryPort offerRepository;
 
     @Mock
-    private EventPublisherPort eventPublisher;
+    private OutboxEventPort outboxEventPort;
 
     @Mock
     private AuditLogService auditLogService;
+
+    @Mock
+    private TransactionalOperator transactionalOperator;
 
     @InjectMocks
     private OfferGenerationService offerGenerationService;
@@ -69,6 +76,17 @@ class OfferGenerationServiceTest {
                 .createdAt(LocalDateTime.now())
                 .updatedAt(LocalDateTime.now())
                 .build();
+
+        lenient().when(transactionalOperator.transactional(any(Mono.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        lenient().when(loanRepository.findByIdForUpdate(any())).thenAnswer(invocation -> Mono.just(scoredLoan));
+        lenient().when(offerRepository.save(any(LoanOffer.class)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        lenient().when(loanRepository.update(any(Loan.class)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        lenient().when(outboxEventPort.append(anyString(), any(), any(), anyMap())).thenReturn(Mono.empty());
+        lenient().when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString()))
+                .thenReturn(Mono.empty());
     }
 
     @Test
@@ -86,10 +104,9 @@ class OfferGenerationServiceTest {
                 .createdAt(LocalDateTime.now())
                 .build();
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(scoredLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(scoredLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenReturn(Mono.just(expectedOffer));
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(scoredLoan));
-        when(eventPublisher.publishLoanOfferGenerated(anyString(), anyString())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
 
         // When
@@ -98,10 +115,10 @@ class OfferGenerationServiceTest {
                 .verifyComplete();
 
         // Then
-        verify(loanRepository, times(2)).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(offerRepository).save(any(LoanOffer.class));
-        verify(loanRepository, times(2)).update(any(Loan.class));
-        verify(eventPublisher).publishLoanOfferGenerated(anyString(), anyString());
+        verify(loanRepository).update(any(Loan.class));
+        verify(outboxEventPort).append(eq("LOAN_OFFER_GENERATED"), eq(loanId), any(), anyMap());
         verify(auditLogService).logStatusChange(any(), eq(LoanStatus.SCORED), eq(LoanStatus.OFFER_GENERATED), anyString(), any(), anyString());
     }
 
@@ -117,7 +134,7 @@ class OfferGenerationServiceTest {
                 .version(0L)
                 .build();
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(pendingLoan));
 
         // When
         StepVerifier.create(offerGenerationService.generateOffer(loanId))
@@ -125,9 +142,35 @@ class OfferGenerationServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(offerRepository, never()).save(any(LoanOffer.class));
         verify(loanRepository, never()).update(any(Loan.class));
+    }
+
+    @Test
+    void shouldReturnExistingOfferWhenLoanAlreadyPassedOfferGeneration() {
+        scoredLoan.setStatus(LoanStatus.OFFER_GENERATED);
+        LoanOffer existingOffer = LoanOffer.builder()
+                .id(UUID.randomUUID())
+                .loanId(loanId)
+                .offeredAmount(scoredLoan.getAmount())
+                .interestRate(BigDecimal.TEN)
+                .termMonths(scoredLoan.getTermMonths())
+                .monthlyPayment(BigDecimal.valueOf(500))
+                .totalPayable(BigDecimal.valueOf(6000))
+                .expiresAt(LocalDateTime.now().plusDays(7))
+                .createdAt(LocalDateTime.now())
+                .build();
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(scoredLoan));
+        when(offerRepository.findByLoanId(loanId)).thenReturn(Mono.just(existingOffer));
+
+        StepVerifier.create(offerGenerationService.generateOffer(loanId))
+                .expectNext(existingOffer)
+                .verifyComplete();
+
+        verify(offerRepository).findByLoanId(loanId);
+        verify(offerRepository, never()).save(any(LoanOffer.class));
+        verify(outboxEventPort, never()).append(anyString(), any(), any(), anyMap());
     }
 
     @Test
@@ -143,13 +186,12 @@ class OfferGenerationServiceTest {
                 .version(0L)
                 .build();
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(excellentCreditLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(excellentCreditLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenAnswer(invocation -> {
             LoanOffer offer = invocation.getArgument(0);
             return Mono.just(offer);
         });
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(excellentCreditLoan));
-        when(eventPublisher.publishLoanOfferGenerated(anyString(), anyString())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
 
         // When
@@ -174,13 +216,12 @@ class OfferGenerationServiceTest {
                 .version(0L)
                 .build();
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(highAmountLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(highAmountLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenAnswer(invocation -> {
             LoanOffer offer = invocation.getArgument(0);
             return Mono.just(offer);
         });
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(highAmountLoan));
-        when(eventPublisher.publishLoanOfferGenerated(anyString(), anyString())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
 
         // When
@@ -206,13 +247,12 @@ class OfferGenerationServiceTest {
                 .build();
         // Base 10% + 1% - 2% = 9%
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(complexLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(complexLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenAnswer(invocation -> {
             LoanOffer offer = invocation.getArgument(0);
             return Mono.just(offer);
         });
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(complexLoan));
-        when(eventPublisher.publishLoanOfferGenerated(anyString(), anyString())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
 
         // When
@@ -238,13 +278,12 @@ class OfferGenerationServiceTest {
                 .build();
         // Base 10% = 10%
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(baseRateLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(baseRateLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenAnswer(invocation -> {
             LoanOffer offer = invocation.getArgument(0);
             return Mono.just(offer);
         });
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(baseRateLoan));
-        when(eventPublisher.publishLoanOfferGenerated(anyString(), anyString())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
 
         // When
@@ -259,13 +298,12 @@ class OfferGenerationServiceTest {
     @Test
     void shouldCalculateMonthlyPaymentCorrectly() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(scoredLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(scoredLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenAnswer(invocation -> {
             LoanOffer offer = invocation.getArgument(0);
             return Mono.just(offer);
         });
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(scoredLoan));
-        when(eventPublisher.publishLoanOfferGenerated(anyString(), anyString())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
 
         // When
@@ -290,13 +328,12 @@ class OfferGenerationServiceTest {
     @Test
     void shouldSetOfferExpirationTo7Days() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(scoredLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(scoredLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenAnswer(invocation -> {
             LoanOffer offer = invocation.getArgument(0);
             return Mono.just(offer);
         });
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(scoredLoan));
-        when(eventPublisher.publishLoanOfferGenerated(anyString(), anyString())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
 
         // When
@@ -318,7 +355,7 @@ class OfferGenerationServiceTest {
     @Test
     void shouldHandleLoanRepositoryError() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.error(new RuntimeException("Database error")));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.error(new RuntimeException("Database error")));
 
         // When
         StepVerifier.create(offerGenerationService.generateOffer(loanId))
@@ -326,14 +363,14 @@ class OfferGenerationServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(offerRepository, never()).save(any(LoanOffer.class));
     }
 
     @Test
     void shouldHandleOfferRepositoryError() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(scoredLoan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(scoredLoan));
         when(offerRepository.save(any(LoanOffer.class))).thenReturn(Mono.error(new RuntimeException("Offer save error")));
 
         // When
@@ -342,7 +379,7 @@ class OfferGenerationServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(offerRepository).save(any(LoanOffer.class));
     }
 }

@@ -1,8 +1,8 @@
 package az.yelobank.loan.application.service;
 
-import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.LoanOfferRepositoryPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.InvalidLoanStateException;
 import az.yelobank.loan.domain.model.Loan;
@@ -10,10 +10,12 @@ import az.yelobank.loan.domain.model.LoanOffer;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -28,8 +30,9 @@ public class OfferGenerationService {
 
     private final LoanRepositoryPort loanRepository;
     private final LoanOfferRepositoryPort offerRepository;
-    private final EventPublisherPort eventPublisher;
+    private final OutboxEventPort outboxEventPort;
     private final AuditLogService auditLogService;
+    private final TransactionalOperator transactionalOperator;
 
     /**
      * Generate offer for a scored loan.
@@ -39,24 +42,24 @@ public class OfferGenerationService {
      *   - If loan amount > 10,000: +1%
      */
     public Mono<LoanOffer> generateOffer(UUID loanId) {
-        log.info("Starting offer generation for loan: {}", loanId);
-
-        return loanRepository.findById(loanId)
-                .flatMap(loan -> {
-                    if (loan.getStatus() != LoanStatus.SCORED) {
-                        return Mono.error(new InvalidLoanStateException("Loan must be in SCORED status to generate offer"));
-                    }
-                    return createAndSaveOffer(loan);
-                })
-                .flatMap(offer -> updateLoanStatus(loanId, offer.getId())
-                        .then(Mono.just(offer)))
-                .doOnSuccess(offer -> log.info("Offer generated with ID: {} for loan: {}", offer.getId(), loanId))
-                .doOnError(err -> log.error("Failed to generate offer for loan {}", loanId, err));
+        return transactionalOperator.transactional(
+                        loanRepository.findByIdForUpdate(loanId)
+                                .switchIfEmpty(Mono.error(new InvalidLoanStateException("Loan not found for offer generation")))
+                                .flatMap(loan -> {
+                                    if (loan.getStatus() == LoanStatus.SCORED) {
+                                        return createAndSaveOffer(loan);
+                                    }
+                                    if (hasPassedOfferGeneration(loan.getStatus())) {
+                                        return offerRepository.findByLoanId(loanId)
+                                                .switchIfEmpty(Mono.error(new InvalidLoanStateException(
+                                                        "Loan has progressed without its required offer")));
+                                    }
+                                    return Mono.error(new InvalidLoanStateException(
+                                            "Loan must be in SCORED status to generate offer"));
+                                }))
+                .doOnNext(offer -> log.info("action=loan_offer_ready loanId={} offerId={}", loanId, offer.getId()));
     }
 
-    /**
-     * Create and save the loan offer with calculated interest rate.
-     */
     private Mono<LoanOffer> createAndSaveOffer(Loan loan) {
         BigDecimal interestRate = calculateInterestRate(loan);
         loan.setInterestRate(interestRate);
@@ -78,8 +81,38 @@ public class OfferGenerationService {
                 .build();
 
         return offerRepository.save(offer)
-                .flatMap(savedOffer -> loanRepository.update(loan)
-                        .then(Mono.just(savedOffer)));
+                .flatMap(savedOffer -> {
+                    LoanStatus previousStatus = loan.getStatus();
+                    previousStatus.requireTransitionTo(LoanStatus.OFFER_GENERATED);
+                    loan.setStatus(LoanStatus.OFFER_GENERATED);
+                    loan.setUpdatedAt(LocalDateTime.now());
+
+                    return loanRepository.update(loan)
+                            .flatMap(updatedLoan -> auditLogService.logStatusChange(
+                                            updatedLoan.getId(),
+                                            previousStatus,
+                                            LoanStatus.OFFER_GENERATED,
+                                            "SYSTEM",
+                                            updatedLoan.getCorrelationId(),
+                                            "Offer generated after scoring")
+                                    .then(outboxEventPort.append(
+                                            "LOAN_OFFER_GENERATED",
+                                            updatedLoan.getId(),
+                                            updatedLoan.getCorrelationId(),
+                                            Map.of(
+                                                    "loanId", updatedLoan.getId().toString(),
+                                                    "offerId", savedOffer.getId().toString())))
+                                    .thenReturn(savedOffer));
+                });
+    }
+
+    private boolean hasPassedOfferGeneration(LoanStatus status) {
+        return switch (status) {
+            case OFFER_GENERATED, OFFER_ACCEPTED, KYC_PENDING, KYC_PASSED, KYC_FAILED,
+                    PENDING_MANUAL_REVIEW, DOCUMENTS_SIGNED, APPROVED, DISBURSED,
+                    DISBURSED_FAILED, ACTIVE -> true;
+            default -> false;
+        };
     }
 
     /**
@@ -118,29 +151,6 @@ public class OfferGenerationService {
         BigDecimal denominator = monthlyRate.add(BigDecimal.ONE).pow(months).subtract(BigDecimal.ONE);
 
         return numerator.divide(denominator, 2, java.math.RoundingMode.HALF_UP);
-    }
-
-    /**
-     * Update loan status to OFFER_GENERATED.
-     */
-    private Mono<Void> updateLoanStatus(UUID loanId, UUID offerId) {
-        return loanRepository.findById(loanId)
-                .flatMap(loan -> {
-                    loan.setStatus(LoanStatus.OFFER_GENERATED);
-                    loan.setUpdatedAt(LocalDateTime.now());
-                    return loanRepository.update(loan);
-                })
-                .flatMap(updatedLoan -> eventPublisher.publishLoanOfferGenerated(
-                        updatedLoan.getId().toString(),
-                        offerId != null ? offerId.toString() : null)
-                        .then(auditLogService.logStatusChange(
-                                updatedLoan.getId(),
-                                LoanStatus.SCORED,
-                                LoanStatus.OFFER_GENERATED,
-                                "SYSTEM",
-                                updatedLoan.getCorrelationId(),
-                                "Offer generated after scoring")))
-                .then();
     }
 
 }

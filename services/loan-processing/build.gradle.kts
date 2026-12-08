@@ -67,7 +67,6 @@ dependencies {
 
     // Kafka + Reactor Kafka
     implementation("org.springframework.kafka:spring-kafka")
-    implementation("io.projectreactor.kafka:reactor-kafka:1.3.21")
 
     // Resilience4j (Circuit Breaker + Retry)
     implementation("io.github.resilience4j:resilience4j-spring-boot3:2.0.2")

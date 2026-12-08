@@ -3,15 +3,13 @@ package az.yelobank.loan.integration;
 import az.yelobank.loan.infrastructure.persistence.entity.CustomerEntity;
 import az.yelobank.loan.infrastructure.persistence.entity.LoanEntity;
 import az.yelobank.loan.application.port.out.LoanIdempotencyPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.application.service.LoanApplicationService;
 import az.yelobank.loan.domain.exception.IdempotencyConflictException;
 import az.yelobank.loan.infrastructure.persistence.repository.OutboxR2dbcRepository;
+import az.yelobank.loan.infrastructure.persistence.repository.LoanOfferR2dbcRepository;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
-import org.apache.kafka.clients.admin.AdminClient;
-import org.apache.kafka.clients.admin.AdminClientConfig;
-import org.apache.kafka.clients.admin.NewTopic;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,8 +31,10 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -49,8 +49,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestPropertySource(properties = {
         "spring.kafka.consumer.auto-offset-reset=earliest",
         "spring.kafka.listener.missing-topics-fatal=false",
-        "spring.kafka.consumer.enable-auto-commit=true",
-        "spring.kafka.listener.auto-startup=false"
+        "outbox.relay.fixed-delay=3600000"
 })
 class LoanIntegrationTest {
 
@@ -66,33 +65,6 @@ class LoanIntegrationTest {
             .withEmbeddedZookeeper()
             .withStartupTimeout(Duration.ofMinutes(2));
 
-    @BeforeAll
-    static void createTopics() {
-        // Wait for Kafka to be ready
-        try {
-            Thread.sleep(5000);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-
-        // Create topics if they don't exist
-        try (AdminClient admin = AdminClient.create(Map.of(
-                AdminClientConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getBootstrapServers()))) {
-
-            List<NewTopic> topics = List.of(
-                    new NewTopic("loan-applications", 1, (short) 1),
-                    new NewTopic("scoring-results", 1, (short) 1),
-                    new NewTopic("loan-offers", 1, (short) 1),
-                    new NewTopic("loan-approvals", 1, (short) 1)
-            );
-
-            admin.createTopics(topics).all().get(10, java.util.concurrent.TimeUnit.SECONDS);
-            System.out.println("Topics created successfully");
-        } catch (Exception e) {
-            System.out.println("Topics may already exist: " + e.getMessage());
-        }
-    }
-
     @DynamicPropertySource
     static void configureProperties(DynamicPropertyRegistry registry) {
         registry.add("spring.r2dbc.url", () -> "r2dbc:postgresql://" + postgres.getHost() + ":" + postgres.getFirstMappedPort() + "/yelobank");
@@ -102,6 +74,7 @@ class LoanIntegrationTest {
         registry.add("spring.flyway.user", postgres::getUsername);
         registry.add("spring.flyway.password", postgres::getPassword);
         registry.add("spring.kafka.bootstrap-servers", () -> kafka.getBootstrapServers());
+        registry.add("security.jwt.secret", () -> "phase-2c-integration-test-secret-value");
     }
 
     @Test
@@ -143,7 +116,10 @@ class LoanIntegrationTest {
     private OutboxR2dbcRepository outboxRepository;
 
     @Autowired
-    private az.yelobank.loan.application.port.out.EventPublisherPort eventPublisher;
+    private OutboxEventPort outboxEventPort;
+
+    @Autowired
+    private LoanOfferR2dbcRepository loanOfferRepository;
 
     @Autowired
     private com.fasterxml.jackson.databind.ObjectMapper objectMapper;
@@ -198,38 +174,112 @@ class LoanIntegrationTest {
     }
 
     @Test
-    void kafkaPublishing_shouldPublishLoanApplicationEvent() {
-        String loanId = UUID.randomUUID().toString();
-        String customerId = UUID.randomUUID().toString();
+    void outbox_shouldPersistLoanOfferEvent() {
+        UUID loanId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        blockOrThrow(outboxEventPort.append(
+                "LOAN_OFFER_GENERATED",
+                loanId,
+                correlationId,
+                Map.of("loanId", loanId.toString(), "offerId", UUID.randomUUID().toString())));
 
-        // Publish event via application under test
-        eventPublisher.publishLoanApplicationReceived(loanId, customerId).block(Duration.ofSeconds(5));
+        var storedEvent = outboxRepository.findByAggregateId(loanId)
+                .filter(event -> "LOAN_OFFER_GENERATED".equals(event.getEventType()))
+                .next()
+                .block(Duration.ofSeconds(5));
 
-        // Create a simple Kafka consumer to verify that the message was published to the topic
-        Properties props = new Properties();
-        props.put("bootstrap.servers", kafka.getBootstrapServers());
-        props.put("group.id", "test-consumer-" + UUID.randomUUID());
-        props.put("key.deserializer", StringDeserializer.class.getName());
-        props.put("value.deserializer", StringDeserializer.class.getName());
-        props.put("auto.offset.reset", "earliest");
+        assertNotNull(storedEvent);
+        assertEquals(loanId, storedEvent.getAggregateId());
+        assertEquals("LOAN_OFFER_GENERATED", storedEvent.getEventType());
+        assertNull(storedEvent.getPublishedAt());
+        assertTrue(storedEvent.getPayload().asString().contains(correlationId.toString()));
+    }
 
-        KafkaConsumer<String, String> consumer = new KafkaConsumer<>(props);
-        consumer.subscribe(Collections.singletonList("loan-applications"));
+    @Test
+    void kafkaConsumer_shouldGenerateOfferForScoringResult() throws Exception {
+        CustomerEntity customer = saveCustomer();
+        UUID loanId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        LoanEntity loan = LoanEntity.builder()
+                .id(loanId)
+                .customerId(customer.getId())
+                .amount(new java.math.BigDecimal("5000.00"))
+                .termMonths(12)
+                .purpose("Scoring consumer integration")
+                .status("SCORED")
+                .creditScore(720)
+                .correlationId(correlationId)
+                .createdAt(LocalDateTime.now())
+                .updatedAt(LocalDateTime.now())
+                .build();
+        blockOrThrow(loanRepository.save(loan));
 
-        boolean found = false;
-        long deadline = System.currentTimeMillis() + Duration.ofSeconds(10).toMillis();
-        while (System.currentTimeMillis() < deadline && !found) {
-            ConsumerRecords<String, String> records = consumer.poll(java.time.Duration.ofMillis(500));
-            for (ConsumerRecord<String, String> record : records) {
-                if (record.value() != null && record.value().contains(loanId)) {
-                    found = true;
-                    break;
-                }
-            }
+        Properties producerProps = new Properties();
+        producerProps.put("bootstrap.servers", kafka.getBootstrapServers());
+        producerProps.put("key.serializer", StringSerializer.class.getName());
+        producerProps.put("value.serializer", StringSerializer.class.getName());
+        producerProps.put("acks", "all");
+
+        Map<String, Object> event = Map.of(
+                "eventType", "LOAN_SCORING_COMPLETED",
+                "loanId", loanId.toString(),
+                "correlationId", correlationId.toString(),
+                "creditScore", 720,
+                "timestamp", System.currentTimeMillis());
+        try (KafkaProducer<String, String> producer = new KafkaProducer<>(producerProps)) {
+            producer.send(new ProducerRecord<>(
+                    "scoring-results",
+                    loanId.toString(),
+                    objectMapper.writeValueAsString(event))).get();
         }
 
-        consumer.close();
-        assertTrue(found, "Expected to find published loan application event in Kafka topic 'loan-applications'");
+        var generatedOffer = Flux.interval(Duration.ZERO, Duration.ofMillis(100))
+                .concatMap(tick -> loanOfferRepository.findByLoanId(loanId))
+                .next()
+                .block(Duration.ofSeconds(15));
+
+        assertNotNull(generatedOffer, "The scoring-results consumer should persist an offer");
+        assertEquals(loanId, generatedOffer.getLoanId());
+        assertEquals("OFFER_GENERATED", blockOrThrow(loanRepository.findById(loanId)).getStatus());
+    }
+
+    @Test
+    void kafkaConsumer_shouldSendMalformedScoringEventToDeadLetterTopic() throws Exception {
+        String marker = UUID.randomUUID().toString();
+        Properties producerProps = new Properties();
+        producerProps.put("bootstrap.servers", kafka.getBootstrapServers());
+        producerProps.put("key.serializer", StringSerializer.class.getName());
+        producerProps.put("value.serializer", StringSerializer.class.getName());
+        try (KafkaProducer<String, String> producer = new KafkaProducer<>(producerProps)) {
+            producer.send(new ProducerRecord<>("scoring-results", marker, "{malformed-json")).get();
+        }
+
+        Properties consumerProps = new Properties();
+        consumerProps.put("bootstrap.servers", kafka.getBootstrapServers());
+        consumerProps.put("group.id", "dlt-verification-" + marker);
+        consumerProps.put("key.deserializer", StringDeserializer.class.getName());
+        consumerProps.put("value.deserializer", StringDeserializer.class.getName());
+        consumerProps.put("auto.offset.reset", "earliest");
+
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(consumerProps)) {
+            TopicPartition partition = new TopicPartition("scoring-results.DLT", 0);
+            consumer.assign(Collections.singletonList(partition));
+            consumer.seekToBeginning(Collections.singletonList(partition));
+
+            ConsumerRecord<String, String> deadLetter = null;
+            long deadline = System.currentTimeMillis() + Duration.ofSeconds(15).toMillis();
+            while (System.currentTimeMillis() < deadline && deadLetter == null) {
+                for (ConsumerRecord<String, String> record : consumer.poll(Duration.ofMillis(250))) {
+                    if (marker.equals(record.key())) {
+                        deadLetter = record;
+                        break;
+                    }
+                }
+            }
+
+            assertNotNull(deadLetter, "Malformed scoring event should be sent to the DLT");
+            assertEquals("{malformed-json", deadLetter.value());
+        }
     }
 
     @Test
@@ -344,11 +394,11 @@ class LoanIntegrationTest {
             Map<String, Object> event = new HashMap<>();
             event.put("loanId", savedLoan.getId().toString());
             event.put("customerId", savedCustomer.getId().toString());
-            event.put("eventType", "LOAN_APPLICATION_RECEIVED");
+            event.put("eventType", "LOAN_OFFER_GENERATED");
             event.put("timestamp", System.currentTimeMillis());
 
             String payload = objectMapper.writeValueAsString(event);
-            producer.send(new ProducerRecord<>("loan-applications", savedLoan.getId().toString(), payload)).get();
+            producer.send(new ProducerRecord<>("loan-offers", savedLoan.getId().toString(), payload)).get();
         }
 
         Properties debugProps = new Properties();
@@ -359,17 +409,19 @@ class LoanIntegrationTest {
         debugProps.put("group.id", "verify-consumer-" + UUID.randomUUID());
 
         try (KafkaConsumer<String, String> debugConsumer = new KafkaConsumer<>(debugProps)) {
-            debugConsumer.subscribe(Collections.singletonList("loan-applications"));
-            Thread.sleep(2000);
-            debugConsumer.seekToBeginning(debugConsumer.assignment());
-            ConsumerRecords<String, String> records = debugConsumer.poll(Duration.ofMillis(2000));
-            
+            TopicPartition partition = new TopicPartition("loan-offers", 0);
+            debugConsumer.assign(Collections.singletonList(partition));
+            debugConsumer.seekToBeginning(Collections.singletonList(partition));
             boolean found = false;
-            for (ConsumerRecord<String, String> record : records) {
-                if (record.value().contains(savedLoan.getId().toString())) {
-                    found = true;
-                    assertFalse(record.value().contains("\"finCode\""));
-                    break;
+            long deadline = System.currentTimeMillis() + Duration.ofSeconds(10).toMillis();
+            while (System.currentTimeMillis() < deadline && !found) {
+                ConsumerRecords<String, String> records = debugConsumer.poll(Duration.ofMillis(250));
+                for (ConsumerRecord<String, String> record : records) {
+                    if (record.value().contains(savedLoan.getId().toString())) {
+                        found = true;
+                        assertFalse(record.value().contains("\"finCode\""));
+                        break;
+                    }
                 }
             }
             assertTrue(found, "Expected to find an identity-free event with the loanId in the topic");

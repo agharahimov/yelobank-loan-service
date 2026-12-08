@@ -2,13 +2,14 @@ package az.yelobank.loan.unit.application;
 
 import az.yelobank.loan.application.port.out.CreditBureauPort;
 import az.yelobank.loan.application.port.out.CustomerProfilePort;
-import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.MetricsPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.application.service.CreditScoringService;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.CreditScoringUnavailableException;
+import az.yelobank.loan.domain.exception.TransientCreditBureauException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.web.dto.response.CreditScoreResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -28,7 +30,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -58,13 +60,16 @@ class CreditScoringServiceTest {
     private LoanRepositoryPort loanRepository;
 
     @Mock
-    private EventPublisherPort eventPublisher;
+    private OutboxEventPort outboxEventPort;
 
     @Mock
     private AuditLogService auditLogService;
 
     @Mock
     private MetricsPort metricsPort;
+
+    @Mock
+    private TransactionalOperator transactionalOperator;
 
     @InjectMocks
     private CreditScoringService creditScoringService;
@@ -94,11 +99,14 @@ class CreditScoringServiceTest {
                 .build();
 
         lenient().when(customerProfilePort.findFinCodeById(customerId)).thenReturn(Mono.just(finCode));
+        lenient().when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(pendingLoan));
         lenient().when(loanRepository.update(any(Loan.class)))
                 .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
-        lenient().when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
+        lenient().when(outboxEventPort.append(anyString(), any(), any(), anyMap())).thenReturn(Mono.empty());
         lenient().when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString()))
                 .thenReturn(Mono.empty());
+        lenient().when(transactionalOperator.transactional(any(Mono.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
     }
 
     @Test
@@ -112,7 +120,8 @@ class CreditScoringServiceTest {
 
         verify(customerProfilePort).findFinCodeById(customerId);
         verify(creditBureauPort).getCreditScore(finCode);
-        verify(eventPublisher).publishLoanScoringCompleted(loanId.toString(), 720);
+        verify(outboxEventPort).append(
+                eq("LOAN_SCORING_COMPLETED"), eq(loanId), eq(pendingLoan.getCorrelationId()), anyMap());
         verify(metricsPort, never()).incrementLoanRejected();
     }
 
@@ -126,7 +135,8 @@ class CreditScoringServiceTest {
                 .verifyComplete();
 
         verify(metricsPort).incrementLoanRejected();
-        verify(eventPublisher).publishLoanScoringCompleted(loanId.toString(), 450);
+        verify(outboxEventPort).append(
+                eq("LOAN_SCORING_COMPLETED"), eq(loanId), eq(pendingLoan.getCorrelationId()), anyMap());
     }
 
     @Test
@@ -149,10 +159,39 @@ class CreditScoringServiceTest {
                 .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORING_FAILED && loan.getCreditScore() == null)
                 .verifyComplete();
 
-        verify(eventPublisher, never()).publishLoanScoringCompleted(anyString(), anyInt());
+        verify(outboxEventPort, never()).append(anyString(), any(), any(), anyMap());
         verify(auditLogService).logStatusChange(
                 loanId, LoanStatus.PENDING, LoanStatus.SCORING_FAILED, "SYSTEM",
                 pendingLoan.getCorrelationId(), "Credit scoring could not be completed");
+    }
+
+    @Test
+    void shouldPropagateTransientBureauFailureForKafkaRetry() {
+        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
+        when(creditBureauPort.getCreditScore(finCode))
+                .thenReturn(Mono.error(new TransientCreditBureauException("temporarily unavailable", null)));
+
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
+                .expectError(TransientCreditBureauException.class)
+                .verify(Duration.ofSeconds(5));
+
+        assertEquals(LoanStatus.PENDING, pendingLoan.getStatus());
+        verify(loanRepository, never()).update(any(Loan.class));
+        verify(outboxEventPort, never()).append(anyString(), any(), any(), anyMap());
+    }
+
+    @Test
+    void shouldIgnoreDuplicateScoringForAlreadyProcessedLoan() {
+        pendingLoan.setStatus(LoanStatus.OFFER_GENERATED);
+        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
+
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
+                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.OFFER_GENERATED)
+                .verifyComplete();
+
+        verify(creditBureauPort, never()).getCreditScore(anyString());
+        verify(loanRepository, never()).findByIdForUpdate(any());
+        verify(outboxEventPort, never()).append(anyString(), any(), any(), anyMap());
     }
 
     @Test
@@ -165,7 +204,7 @@ class CreditScoringServiceTest {
                 .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORING_FAILED)
                 .verifyComplete();
 
-        verify(eventPublisher, never()).publishLoanScoringCompleted(anyString(), anyInt());
+        verify(outboxEventPort, never()).append(anyString(), any(), any(), anyMap());
     }
 
     @Test
@@ -178,7 +217,7 @@ class CreditScoringServiceTest {
                 .verifyComplete();
 
         verify(creditBureauPort, never()).getCreditScore(anyString());
-        verify(eventPublisher, never()).publishLoanScoringCompleted(anyString(), anyInt());
+        verify(outboxEventPort, never()).append(anyString(), any(), any(), anyMap());
     }
 
     @Test

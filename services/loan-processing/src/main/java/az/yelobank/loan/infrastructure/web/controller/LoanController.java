@@ -39,6 +39,7 @@ import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.util.Set;
@@ -62,6 +63,7 @@ public class LoanController {
     private final FinalApprovalService finalApprovalService;
     private final LoanRepositoryPort loanRepositoryPort;
     private final LoanOfferRepositoryPort loanOfferRepositoryPort;
+    private final TransactionalOperator transactionalOperator;
 
     /**
      * Stage 1: Submit a new loan application with idempotency.
@@ -182,7 +184,7 @@ public class LoanController {
 
         log.info("Customer {} signing loan documents for loan: {}", customerId, id);
 
-        return loanRepositoryPort.findById(id)
+        return transactionalOperator.transactional(loanRepositoryPort.findByIdForUpdate(id)
                 .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))
                 .flatMap(loan -> {
                     if (!customerUuid.equals(loan.getCustomerId())) {
@@ -194,6 +196,7 @@ public class LoanController {
                     }
 
                     LoanStatus previousStatus = loan.getStatus();
+                    previousStatus.requireTransitionTo(LoanStatus.DOCUMENTS_SIGNED);
                     loan.setStatus(LoanStatus.DOCUMENTS_SIGNED);
 
                     return loanRepositoryPort.update(loan)
@@ -208,7 +211,7 @@ public class LoanController {
                 })
                 .flatMap(updatedLoan -> finalApprovalService.approve(id)
                         .then(loanRepositoryPort.findById(id))
-                        .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found"))))
+                        .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))))
                 .map(this::toLoanResponse);
     }
 

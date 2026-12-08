@@ -1,15 +1,18 @@
 package az.yelobank.loan.infrastructure.messaging.consumer;
 
 import az.yelobank.loan.application.service.OfferGenerationService;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.core.type.TypeReference;
+import az.yelobank.loan.domain.exception.InvalidKafkaEventException;
+import az.yelobank.loan.domain.model.LoanOffer;
+import az.yelobank.loan.infrastructure.messaging.KafkaEventReader;
+import az.yelobank.loan.infrastructure.web.CorrelationIdFilter;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.time.Duration;
 import java.util.UUID;
 
 @Slf4j
@@ -17,32 +20,36 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ScoringResultConsumer {
 
+    private static final Duration PROCESSING_TIMEOUT = Duration.ofSeconds(30);
+
     private final OfferGenerationService offerGenerationService;
-    private final ObjectMapper objectMapper;
+    private final KafkaEventReader eventReader;
 
-    @KafkaListener(topics = "scoring-results", groupId = "offer-generation-group")
-    public void consumeScoringResult(String message) {
-        log.info("[Stage 3] Received LoanScoringCompleted event on topic scoring-results: {}", message);
-        try {
-            Map<String, Object> event = objectMapper.readValue(message, new TypeReference<HashMap<String, Object>>() {});
-            String loanId = (String) event.get("loanId");
-            Number creditScoreValue = (Number) event.get("creditScore");
-            Integer score = creditScoreValue != null ? creditScoreValue.intValue() : null;
-            log.info("[Stage 3] Parsed scoring result -> loanId={}, creditScore={}", loanId, score);
+    @KafkaListener(
+            topics = "scoring-results",
+            groupId = "offer-generation-group",
+            containerFactory = "kafkaListenerContainerFactory")
+    public void consumeScoringResult(ConsumerRecord<String, String> record) {
+        JsonNode event = eventReader.readObject(record.value());
+        eventReader.requireEventType(event, "LOAN_SCORING_COMPLETED");
+        UUID loanId = eventReader.requiredUuid(event, "loanId");
+        UUID correlationId = eventReader.correlationId(record, event);
+        int score = eventReader.requiredInteger(event, "creditScore");
 
-            if (score == null || score < 500) {
-                log.info("[Stage 3] Skipping offer generation for loanId={} because score={} is below approval threshold", loanId, score);
-                return;
-            }
-
-            log.info("ScoringResultConsumer: Triggering offer generation for loan {}", loanId);
-            offerGenerationService.generateOffer(UUID.fromString(loanId))
-                    .doOnSuccess(offer -> log.info("[Stage 3] Offer generated successfully for loanId={} offerId={}", loanId, offer.getId()))
-                    .doOnError(err -> log.error("[Stage 3] Failed to generate offer for loan {}", loanId, err))
-                    .subscribe();
-        } catch (Exception e) {
-            log.error("[Stage 3] Error processing LoanScoringCompleted event", e);
+        if (score < 500) {
+            log.info("action=offer_generation_skipped loanId={} reason=score_below_threshold correlationId={}",
+                    loanId, correlationId);
+            return;
         }
+
+        LoanOffer offer = offerGenerationService.generateOffer(loanId)
+                .contextWrite(context -> context.put(CorrelationIdFilter.CORRELATION_ID_KEY, correlationId.toString()))
+                .block(PROCESSING_TIMEOUT);
+        if (offer == null) {
+            throw new InvalidKafkaEventException("Scoring event did not produce or identify an offer");
+        }
+
+        log.info("action=offer_generation_event_processed loanId={} offerId={} correlationId={}",
+                loanId, offer.getId(), correlationId);
     }
 }
-

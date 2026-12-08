@@ -14,6 +14,7 @@ import az.yelobank.loan.infrastructure.security.SecurityConfig;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.reactive.WebFluxTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -22,6 +23,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
 
@@ -65,8 +67,17 @@ class LoanControllerWebTest {
     @MockBean
     private JwtService jwtService;
 
+    @MockBean
+    private TransactionalOperator transactionalOperator;
+
     private UUID customerId = UUID.randomUUID();
     private UUID loanId = UUID.randomUUID();
+
+    @BeforeEach
+    void setUp() {
+        org.mockito.Mockito.when(transactionalOperator.transactional(any(Mono.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+    }
 
     private LoanResponse createLoanResponse() {
         return LoanResponse.builder()

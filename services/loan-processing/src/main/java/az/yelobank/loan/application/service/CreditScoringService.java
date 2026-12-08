@@ -2,9 +2,9 @@ package az.yelobank.loan.application.service;
 
 import az.yelobank.loan.application.port.out.CreditBureauPort;
 import az.yelobank.loan.application.port.out.CustomerProfilePort;
-import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.MetricsPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.CreditScoringUnavailableException;
 import az.yelobank.loan.domain.model.Loan;
@@ -12,9 +12,11 @@ import az.yelobank.loan.infrastructure.web.dto.response.CreditScoreResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.time.LocalDateTime;
+import java.util.Map;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -33,23 +35,48 @@ public class CreditScoringService {
     private final CreditBureauPort creditBureauPort;
     private final CustomerProfilePort customerProfilePort;
     private final LoanRepositoryPort loanRepository;
-    private final EventPublisherPort eventPublisher;
+    private final OutboxEventPort outboxEventPort;
     private final AuditLogService auditLogService;
     private final MetricsPort metricsPort;
+    private final TransactionalOperator transactionalOperator;
 
     /**
      * Process credit scoring for a loan.
      * Calls Mock Credit Bureau, updates loan status based on score.
      */
     public Mono<Loan> processCreditScoring(UUID loanId) {
-        log.info("Processing credit scoring for loan: {}", loanId);
-
         return loanRepository.findById(loanId)
-                .flatMap(loan -> getCreditScore(loan)
-                        .flatMap(scoreResponse -> updateLoanWithScore(loan, scoreResponse))
-                        .onErrorResume(CreditScoringUnavailableException.class,
-                                error -> markScoringFailed(loan, error)))
-                .doOnNext(loan -> log.info("Credit scoring completed for loan: {} with score: {}", loanId, loan.getCreditScore()));
+                .flatMap(loan -> {
+                    if (loan.getStatus() != LoanStatus.PENDING) {
+                        return Mono.just(loan);
+                    }
+
+                    return getCreditScore(loan)
+                            .flatMap(scoreResponse -> transactionalOperator.transactional(
+                                    loanRepository.findByIdForUpdate(loanId)
+                                            .switchIfEmpty(Mono.error(new IllegalStateException("Loan disappeared during scoring")))
+                                            .flatMap(current -> {
+                                                if (current.getStatus() != LoanStatus.PENDING) {
+                                                    return Mono.just(current);
+                                                }
+                                                return updateLoanWithScore(current, scoreResponse);
+                                            }))
+                                    .doOnNext(updated -> {
+                                        if (updated.getStatus() == LoanStatus.REJECTED) {
+                                            metricsPort.incrementLoanRejected();
+                                        }
+                                    }))
+                            .onErrorResume(CreditScoringUnavailableException.class, error ->
+                                    transactionalOperator.transactional(
+                                            loanRepository.findByIdForUpdate(loanId)
+                                                    .switchIfEmpty(Mono.error(new IllegalStateException("Loan disappeared during scoring")))
+                                                    .flatMap(current -> current.getStatus() == LoanStatus.PENDING
+                                                            ? markScoringFailed(current, error)
+                                                            : Mono.just(current))));
+                })
+                .doOnNext(loan -> log.info(
+                        "action=credit_scoring_processed loanId={} status={} correlationId={}",
+                        loan.getId(), loan.getStatus(), loan.getCorrelationId()));
     }
 
     private Mono<CreditScoreResponse> getCreditScore(Loan loan) {
@@ -79,12 +106,13 @@ public class CreditScoringService {
 
     private Mono<Loan> markScoringFailed(Loan loan, CreditScoringUnavailableException error) {
         LoanStatus previousStatus = loan.getStatus();
+        previousStatus.requireTransitionTo(LoanStatus.SCORING_FAILED);
         loan.setStatus(LoanStatus.SCORING_FAILED);
         loan.setCreditScore(null);
         loan.setUpdatedAt(LocalDateTime.now());
 
-        log.warn("Credit scoring unavailable for loanId={} cause={}",
-                loan.getId(), error.getClass().getSimpleName());
+        log.warn("action=credit_scoring_permanent_failure loanId={} correlationId={} cause={}",
+                loan.getId(), loan.getCorrelationId(), error.getClass().getSimpleName());
 
         return loanRepository.update(loan)
                 .flatMap(updatedLoan -> auditLogService.logStatusChange(
@@ -105,21 +133,16 @@ public class CreditScoringService {
         loan.setCreditScore(scoreResponse.getScore());
         loan.setUpdatedAt(LocalDateTime.now());
 
-        // Determine status based on score
+        LoanStatus targetStatus;
         if (scoreResponse.getScore() < 500) {
-            log.warn("Loan rejected due to low credit score: {} for loan: {}", scoreResponse.getScore(), loan.getId());
-            loan.setStatus(LoanStatus.REJECTED);
+            targetStatus = LoanStatus.REJECTED;
         } else {
-            log.info("Loan approved for scoring with score: {} for loan: {}", scoreResponse.getScore(), loan.getId());
-            loan.setStatus(LoanStatus.SCORED);
+            targetStatus = LoanStatus.SCORED;
         }
+        previousStatus.requireTransitionTo(targetStatus);
+        loan.setStatus(targetStatus);
 
         return loanRepository.update(loan)
-                .doOnSuccess(updatedLoan -> {
-                    if (updatedLoan.getStatus() == LoanStatus.REJECTED) {
-                        metricsPort.incrementLoanRejected();
-                    }
-                })
                 .flatMap(updatedLoan -> auditLogService.logStatusChange(
                                 updatedLoan.getId(),
                                 previousStatus,
@@ -127,9 +150,14 @@ public class CreditScoringService {
                                 "SYSTEM",
                                 updatedLoan.getCorrelationId(),
                                 "Credit scoring completed")
-                        .then(eventPublisher.publishLoanScoringCompleted(
-                                updatedLoan.getId().toString(),
-                                updatedLoan.getCreditScore()))
+                        .then(outboxEventPort.append(
+                                "LOAN_SCORING_COMPLETED",
+                                updatedLoan.getId(),
+                                updatedLoan.getCorrelationId(),
+                                Map.of(
+                                        "loanId", updatedLoan.getId().toString(),
+                                        "customerId", updatedLoan.getCustomerId().toString(),
+                                        "creditScore", updatedLoan.getCreditScore())))
                         .thenReturn(updatedLoan));
     }
 

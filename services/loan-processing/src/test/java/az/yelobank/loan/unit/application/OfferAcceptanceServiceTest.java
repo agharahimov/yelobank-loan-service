@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -41,6 +42,9 @@ class OfferAcceptanceServiceTest {
     @Mock
     private AuditLogService auditLogService;
 
+    @Mock
+    private TransactionalOperator transactionalOperator;
+
     private OfferAcceptanceService offerAcceptanceService;
 
     private UUID loanId;
@@ -51,7 +55,10 @@ class OfferAcceptanceServiceTest {
 
     @BeforeEach
     void setUp() {
-        offerAcceptanceService = new OfferAcceptanceService(loanRepository, loanOfferRepository, auditLogService);
+        when(transactionalOperator.transactional(any(Mono.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+        offerAcceptanceService = new OfferAcceptanceService(
+                loanRepository, loanOfferRepository, auditLogService, transactionalOperator);
 
         loanId = UUID.randomUUID();
         customerId = UUID.randomUUID();
@@ -87,7 +94,7 @@ class OfferAcceptanceServiceTest {
     @Test
     void shouldAcceptValidOffer() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanOfferRepository.findByLoanId(loanId)).thenReturn(Mono.just(loanOffer));
 
         // Mock update to increment version
@@ -108,7 +115,7 @@ class OfferAcceptanceServiceTest {
                 .verifyComplete();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(loanOfferRepository).findByLoanId(loanId);
         verify(loanRepository).update(argThat(updatedLoan ->
                 updatedLoan.getStatus() == LoanStatus.OFFER_ACCEPTED
@@ -123,7 +130,7 @@ class OfferAcceptanceServiceTest {
     @Test
     void shouldRejectOfferForNonExistentLoan() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.empty());
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.empty());
 
         // When
         StepVerifier.create(offerAcceptanceService.acceptOffer(loanId, customerId))
@@ -131,7 +138,7 @@ class OfferAcceptanceServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(loanOfferRepository, never()).findByLoanId(any());
     }
 
@@ -139,7 +146,7 @@ class OfferAcceptanceServiceTest {
     void shouldRejectOfferForNonOwner() {
         // Given
         UUID differentCustomerId = UUID.randomUUID();
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
 
         // When
         StepVerifier.create(offerAcceptanceService.acceptOffer(loanId, differentCustomerId))
@@ -147,7 +154,7 @@ class OfferAcceptanceServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
     }
 
     @Test
@@ -155,7 +162,7 @@ class OfferAcceptanceServiceTest {
         // Given
         loanOffer.setExpiresAt(LocalDateTime.now().minusHours(1));
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanOfferRepository.findByLoanId(loanId)).thenReturn(Mono.just(loanOffer));
 
         // When - Expect InvalidLoanStateException
@@ -165,7 +172,7 @@ class OfferAcceptanceServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(loanOfferRepository).findByLoanId(loanId);
         verify(loanRepository, never()).update(any());
         verify(loanOfferRepository, never()).update(any());
@@ -177,7 +184,7 @@ class OfferAcceptanceServiceTest {
         // Given
         loanOffer.setAcceptedAt(LocalDateTime.now());
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanOfferRepository.findByLoanId(loanId)).thenReturn(Mono.just(loanOffer));
 
         // When
@@ -186,7 +193,7 @@ class OfferAcceptanceServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(loanOfferRepository).findByLoanId(loanId);
         verify(loanRepository, never()).update(any());
         verify(loanOfferRepository, never()).update(any());
@@ -198,7 +205,7 @@ class OfferAcceptanceServiceTest {
         // Given
         loan.setStatus(LoanStatus.PENDING);
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
 
         // When
         StepVerifier.create(offerAcceptanceService.acceptOffer(loanId, customerId))
@@ -206,7 +213,7 @@ class OfferAcceptanceServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(loanOfferRepository, never()).findByLoanId(any());
         verify(loanRepository, never()).update(any());
     }
@@ -216,7 +223,7 @@ class OfferAcceptanceServiceTest {
         // Given
         loan.setVersion(5L);
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanOfferRepository.findByLoanId(loanId)).thenReturn(Mono.just(loanOffer));
 
         // Mock update to increment version
@@ -242,7 +249,7 @@ class OfferAcceptanceServiceTest {
     @Test
     void shouldLogAuditTrail() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanOfferRepository.findByLoanId(loanId)).thenReturn(Mono.just(loanOffer));
         when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(loanOfferRepository.update(any(LoanOffer.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
@@ -263,7 +270,7 @@ class OfferAcceptanceServiceTest {
     @Test
     void shouldHandleRepositoryError() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanOfferRepository.findByLoanId(loanId)).thenReturn(Mono.just(loanOffer));
         when(loanRepository.update(any(Loan.class))).thenReturn(Mono.error(new RuntimeException("Database error")));
 

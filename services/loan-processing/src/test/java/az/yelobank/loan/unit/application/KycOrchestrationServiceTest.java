@@ -19,6 +19,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.codec.multipart.FilePart;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import org.springframework.security.access.AccessDeniedException;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -56,6 +57,9 @@ class KycOrchestrationServiceTest {
     private MetricsPort metricsPort;
 
     @Mock
+    private TransactionalOperator transactionalOperator;
+
+    @Mock
     private FilePart selfie;
 
     @Mock
@@ -76,8 +80,10 @@ class KycOrchestrationServiceTest {
     void setUp() {
         kycOrchestrationService = new KycOrchestrationService(
                 loanRepository, customerRepository, kycVerificationRepository,
-                kycServicePort, auditLogService, metricsPort
+                kycServicePort, auditLogService, metricsPort, transactionalOperator
         );
+        when(transactionalOperator.transactional(any(Mono.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
 
         loanId = UUID.randomUUID();
         customerId = UUID.randomUUID();
@@ -115,7 +121,7 @@ class KycOrchestrationServiceTest {
     @Test
     void shouldProcessKycWithPassingScore() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         when(customerRepository.findById(customerId)).thenReturn(Mono.just(customer));
@@ -144,7 +150,7 @@ class KycOrchestrationServiceTest {
         kycResponse.setMatchScore(0.60);
         kycResponse.setVerificationStatus("FAILED");
 
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         when(customerRepository.findById(customerId)).thenReturn(Mono.just(customer));
@@ -169,7 +175,7 @@ class KycOrchestrationServiceTest {
     void shouldRejectKycForNonOwner() {
         // Given
         UUID differentCustomerId = UUID.randomUUID();
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
 
         // When
         StepVerifier.create(kycOrchestrationService.processKyc(loanId, differentCustomerId, selfie, documentFront, documentBack))
@@ -177,14 +183,14 @@ class KycOrchestrationServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
         verify(loanRepository, never()).update(any());
     }
 
     @Test
     void shouldRejectKycForNonExistentLoan() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.empty());
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.empty());
 
         // When
         StepVerifier.create(kycOrchestrationService.processKyc(loanId, customerId, selfie, documentFront, documentBack))
@@ -192,13 +198,13 @@ class KycOrchestrationServiceTest {
                 .verify();
 
         // Then
-        verify(loanRepository).findById(loanId);
+        verify(loanRepository).findByIdForUpdate(loanId);
     }
 
     @Test
     void shouldHandleKycServiceError() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         when(customerRepository.findById(customerId)).thenReturn(Mono.just(customer));
@@ -216,7 +222,7 @@ class KycOrchestrationServiceTest {
     @Test
     void shouldHandleCustomerNotFoundError() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         when(customerRepository.findById(customerId)).thenReturn(Mono.empty());
@@ -233,7 +239,7 @@ class KycOrchestrationServiceTest {
     @Test
     void shouldTransitionToKycPendingBeforeVerification() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         when(customerRepository.findById(customerId)).thenReturn(Mono.just(customer));
@@ -255,7 +261,7 @@ class KycOrchestrationServiceTest {
     @Test
     void shouldSaveKycVerificationRecord() {
         // Given
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(loan));
+        when(loanRepository.findByIdForUpdate(loanId)).thenReturn(Mono.just(loan));
         when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
         when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
         when(customerRepository.findById(customerId)).thenReturn(Mono.just(customer));

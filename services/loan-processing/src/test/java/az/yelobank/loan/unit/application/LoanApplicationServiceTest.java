@@ -3,18 +3,16 @@ package az.yelobank.loan.unit.application;
 import az.yelobank.loan.application.port.out.LoanIdempotencyPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.MetricsPort;
+import az.yelobank.loan.application.port.out.OutboxEventPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.application.service.LoanApplicationService;
 import az.yelobank.loan.domain.enums.LoanStatus;
 import az.yelobank.loan.domain.exception.IdempotencyConflictException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.domain.model.LoanIdempotencyRecord;
-import az.yelobank.loan.infrastructure.persistence.entity.OutboxEventEntity;
-import az.yelobank.loan.infrastructure.persistence.repository.OutboxR2dbcRepository;
 import az.yelobank.loan.infrastructure.web.dto.request.LoanApplicationRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.LoanResponse;
 import az.yelobank.loan.util.CorrelationIdHelper;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,12 +31,16 @@ import reactor.test.StepVerifier;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -51,7 +53,7 @@ class LoanApplicationServiceTest {
     private LoanIdempotencyPort idempotencyPort;
 
     @Mock
-    private OutboxR2dbcRepository outboxRepository;
+    private OutboxEventPort outboxEventPort;
 
     @Mock
     private AuditLogService auditLogService;
@@ -66,6 +68,7 @@ class LoanApplicationServiceTest {
     private UUID correlationId;
     private LoanApplicationRequest request;
     private AtomicReference<LoanIdempotencyRecord> storedRecord;
+    private AtomicReference<Map<String, Object>> eventDetails;
     private ReactiveTransactionManager transactionManager;
     private ReactiveTransaction transaction;
 
@@ -76,6 +79,7 @@ class LoanApplicationServiceTest {
         correlationId = UUID.randomUUID();
         request = new LoanApplicationRequest(new BigDecimal("5000.00"), 12, "Personal loan");
         storedRecord = new AtomicReference<>();
+        eventDetails = new AtomicReference<>();
         objectMapper = new ObjectMapper().findAndRegisterModules();
 
         transactionManager = mock(ReactiveTransactionManager.class);
@@ -87,7 +91,7 @@ class LoanApplicationServiceTest {
         service = new LoanApplicationService(
                 loanRepository,
                 idempotencyPort,
-                outboxRepository,
+                outboxEventPort,
                 auditLogService,
                 objectMapper,
                 metricsPort,
@@ -102,8 +106,10 @@ class LoanApplicationServiceTest {
         });
         when(loanRepository.save(any(Loan.class)))
                 .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
-        when(outboxRepository.save(any(OutboxEventEntity.class)))
-                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        when(outboxEventPort.append(anyString(), any(), any(), anyMap())).thenAnswer(invocation -> {
+            eventDetails.set(invocation.getArgument(3));
+            return Mono.empty();
+        });
         when(auditLogService.logStatusChange(any(), any(), any(), any(), any(), any()))
                 .thenReturn(Mono.empty());
     }
@@ -120,12 +126,14 @@ class LoanApplicationServiceTest {
         assertEquals(customerId, response.getCustomerId());
         assertEquals(correlationId, response.getCorrelationId());
 
-        ArgumentCaptor<OutboxEventEntity> eventCaptor = ArgumentCaptor.forClass(OutboxEventEntity.class);
-        verify(outboxRepository).save(eventCaptor.capture());
-        assertEquals("LOAN_APPLICATION_RECEIVED", eventCaptor.getValue().getEventType());
-        JsonNode payload = objectMapper.readTree(eventCaptor.getValue().getPayload().asString());
-        assertEquals(response.getId().toString(), payload.get("loanId").asText());
-        assertFalse(payload.has("finCode"));
+        verify(outboxEventPort).append(
+                eq("LOAN_APPLICATION_RECEIVED"),
+                eq(response.getId()),
+                eq(correlationId),
+                anyMap());
+        assertEquals(response.getId().toString(), eventDetails.get().get("loanId"));
+        assertEquals(customerId.toString(), eventDetails.get().get("customerId"));
+        assertFalse(eventDetails.get().containsKey("finCode"));
 
         ArgumentCaptor<LoanIdempotencyRecord> recordCaptor = ArgumentCaptor.forClass(LoanIdempotencyRecord.class);
         verify(idempotencyPort).save(recordCaptor.capture());
@@ -162,7 +170,7 @@ class LoanApplicationServiceTest {
     void shouldResolveConcurrentUniqueKeyConflictByReadingStoredResponse() {
         LoanResponse original = submit(request);
         LoanIdempotencyRecord existing = storedRecord.get();
-        reset(idempotencyPort, loanRepository, outboxRepository, auditLogService, metricsPort);
+        reset(idempotencyPort, loanRepository, outboxEventPort, auditLogService, metricsPort);
 
         when(idempotencyPort.findByCustomerIdAndKey(customerId, idempotencyKey))
                 .thenReturn(Mono.empty(), Mono.just(existing));
@@ -170,8 +178,7 @@ class LoanApplicationServiceTest {
                 .thenReturn(Mono.error(new DataIntegrityViolationException("duplicate key")));
         when(loanRepository.save(any(Loan.class)))
                 .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
-        when(outboxRepository.save(any(OutboxEventEntity.class)))
-                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        when(outboxEventPort.append(anyString(), any(), any(), anyMap())).thenReturn(Mono.empty());
         when(auditLogService.logStatusChange(any(), any(), any(), any(), any(), any()))
                 .thenReturn(Mono.empty());
 
@@ -192,7 +199,7 @@ class LoanApplicationServiceTest {
         }
 
         verify(loanRepository).save(any(Loan.class));
-        verify(outboxRepository).save(any(OutboxEventEntity.class));
+        verify(outboxEventPort).append(eq("LOAN_APPLICATION_RECEIVED"), any(), any(), anyMap());
         verify(transactionManager).rollback(transaction);
         verify(metricsPort, never()).incrementLoanApplicationsReceived();
     }

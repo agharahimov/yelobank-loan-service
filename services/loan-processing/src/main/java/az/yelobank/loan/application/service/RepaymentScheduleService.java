@@ -10,6 +10,7 @@ import az.yelobank.loan.infrastructure.persistence.repository.RepaymentScheduleR
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.reactive.TransactionalOperator;
 import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
@@ -28,14 +29,19 @@ public class RepaymentScheduleService {
     private final RepaymentScheduleR2dbcRepository scheduleRepository;
     private final AuditLogService auditLogService;
     private final MetricsPort metricsPort;
+    private final TransactionalOperator transactionalOperator;
 
     public Mono<Void> generateSchedule(UUID loanId) {
-        return loanRepository.findById(loanId)
+        return transactionalOperator.transactional(loanRepository.findByIdForUpdate(loanId)
                 .switchIfEmpty(Mono.error(new LoanNotFoundException("Loan not found")))
                 .flatMap(loan -> {
+                    if (LoanStatus.ACTIVE.name().equals(loan.getStatus())) {
+                        return Mono.empty();
+                    }
                     if (!LoanStatus.DISBURSED.name().equals(loan.getStatus())) {
                         return Mono.error(new InvalidLoanStateException("Loan must be DISBURSED to generate repayment schedule"));
                     }
+                    LoanStatus.DISBURSED.requireTransitionTo(LoanStatus.ACTIVE);
 
                     BigDecimal principal = loan.getAmount();
                     BigDecimal interestRate = loan.getInterestRate();
@@ -54,15 +60,16 @@ public class RepaymentScheduleService {
                     return scheduleRepository.saveAll(installments)
                             .then(loanRepository.save(loan))
                             .doOnSuccess(savedLoan -> metricsPort.incrementLoanActivated())
-                            .then(auditLogService.logStatusChange(
+                            .flatMap(savedLoan -> auditLogService.logStatusChange(
                                     loanId,
                                     LoanStatus.DISBURSED,
                                     LoanStatus.ACTIVE,
                                     "SYSTEM",
                                     loan.getCorrelationId(),
                                     "Repayment schedule generated: " + termMonths + " installments"
-                            ));
-                });
+                            ).thenReturn(savedLoan));
+                })
+                .then());
     }
 
     private List<RepaymentScheduleEntity> buildInstallments(UUID loanId,

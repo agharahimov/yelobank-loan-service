@@ -36,6 +36,12 @@ public class LoanRepositoryAdapter implements LoanRepositoryPort {
     }
 
     @Override
+    public Mono<Loan> findByIdForUpdate(UUID id) {
+        return repository.findByIdForUpdate(id)
+                .flatMap(entity -> Mono.justOrEmpty(mapper.toDomain(entity)));
+    }
+
+    @Override
     public Flux<Loan> findByCustomerId(UUID customerId) {
         return repository.findByCustomerId(customerId)
                 .flatMap(entity -> Mono.justOrEmpty(mapper.toDomain(entity)));

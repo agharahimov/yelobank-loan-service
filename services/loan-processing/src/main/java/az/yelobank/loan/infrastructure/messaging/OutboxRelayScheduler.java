@@ -5,18 +5,18 @@ import az.yelobank.loan.infrastructure.persistence.entity.OutboxEventEntity;
 import az.yelobank.loan.infrastructure.persistence.repository.OutboxR2dbcRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.producer.ProducerRecord;
-import org.springframework.kafka.core.reactive.ReactiveKafkaProducerTemplate;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Slf4j
 @Component
@@ -25,64 +25,88 @@ public class OutboxRelayScheduler {
 
     private static final String TOPIC_LOAN_APPLICATIONS = "loan-applications";
     private static final String TOPIC_LOAN_APPROVALS = "loan-approvals";
+    private static final String TOPIC_SCORING_RESULTS = "scoring-results";
+    private static final String TOPIC_LOAN_OFFERS = "loan-offers";
 
     private final OutboxR2dbcRepository outboxRepository;
-    private final ReactiveKafkaProducerTemplate<String, String> kafkaTemplate;
+    private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;
+    private final MeterRegistry meterRegistry;
+    private final AtomicBoolean relayRunning = new AtomicBoolean();
 
-    @Scheduled(fixedDelay = 5000)
+    @Scheduled(fixedDelayString = "${outbox.relay.fixed-delay:5000}")
     public void relayPendingEvents() {
-        outboxRepository.findByPublishedAtIsNull()
-                .flatMap(this::publishAndMark)
-                .subscribeOn(Schedulers.boundedElastic())
-                .subscribe(
-                        null,
-                        err -> log.error("Outbox relay failed", err)
-                );
+        relayPendingEventsOnce().subscribe(
+                null,
+                err -> log.error("action=outbox_relay_failed errorType={}", err.getClass().getSimpleName(), err));
+    }
+
+    public Mono<Void> relayPendingEventsOnce() {
+        if (!relayRunning.compareAndSet(false, true)) {
+            return Mono.empty();
+        }
+
+        return outboxRepository.findByPublishedAtIsNull()
+                .concatMap(event -> publishAndMark(event)
+                        .onErrorResume(error -> {
+                            meterRegistry.counter(
+                                    "loan.outbox.publish.failures",
+                                    "event_type",
+                                    event.getEventType()).increment();
+                            log.error("action=outbox_publish_failed eventId={} aggregateId={} eventType={} errorType={}",
+                                    event.getId(),
+                                    event.getAggregateId(),
+                                    event.getEventType(),
+                                    error.getClass().getSimpleName(),
+                                    error);
+                            return Mono.empty();
+                        }))
+                .then()
+                .doFinally(signal -> relayRunning.set(false));
     }
 
     private Mono<Void> publishAndMark(OutboxEventEntity event) {
+        String payload = event.getPayload().asString();
         ProducerRecord<String, String> record = new ProducerRecord<>(
                 topicFor(event.getEventType()),
                 event.getAggregateId().toString(),
-                event.getPayload().asString()
+                payload
         );
         record.headers().add(
                 CorrelationIdFilter.CORRELATION_HEADER,
-                extractCorrelationId(event.getPayload().asString()).getBytes(StandardCharsets.UTF_8)
+                extractCorrelationId(payload, event).getBytes(StandardCharsets.UTF_8)
         );
 
-        return kafkaTemplate.send(record)
+        return Mono.fromFuture(kafkaTemplate.send(record))
                 .then(Mono.defer(() -> {
                     event.setPublishedAt(LocalDateTime.now());
                     return outboxRepository.save(event).then();
                 }))
                 .doOnSuccess(v -> log.info(
-                        "action=outbox_published eventType={} loanId={}",
-                        event.getEventType(), event.getAggregateId()))
-                .doOnError(err -> log.error(
-                        "action=outbox_publish_failed loanId={} error={}",
-                        event.getAggregateId(), err.getMessage()));
+                        "action=outbox_published eventId={} eventType={} aggregateId={}",
+                        event.getId(), event.getEventType(), event.getAggregateId()));
     }
 
     private String topicFor(String eventType) {
         return switch (eventType) {
             case "LOAN_APPLICATION_RECEIVED" -> TOPIC_LOAN_APPLICATIONS;
+            case "LOAN_SCORING_COMPLETED" -> TOPIC_SCORING_RESULTS;
+            case "LOAN_OFFER_GENERATED" -> TOPIC_LOAN_OFFERS;
             case "LOAN_APPROVED" -> TOPIC_LOAN_APPROVALS;
             default -> throw new IllegalArgumentException("Unsupported outbox event type: " + eventType);
         };
     }
 
-    private String extractCorrelationId(String payload) {
+    private String extractCorrelationId(String payload, OutboxEventEntity event) {
         try {
             JsonNode json = objectMapper.readTree(payload);
             JsonNode correlationId = json.get("correlationId");
             if (correlationId != null && !correlationId.asText().isBlank()) {
                 return correlationId.asText();
             }
-        } catch (Exception ex) {
-            log.warn("action=correlation_id_extract_failed error={}", ex.getMessage());
+            return event.getAggregateId().toString();
+        } catch (Exception error) {
+            throw new IllegalStateException("Outbox payload is not valid JSON", error);
         }
-        return UUID.randomUUID().toString();
     }
 }
