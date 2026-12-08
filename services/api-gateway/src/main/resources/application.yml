@@ -43,7 +43,11 @@ spring:
         - id: loan-processing-swagger-ui
           uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
           predicates:
-            - Path=/swagger-ui/**
+            - Path=/swagger-ui/**,/swagger-ui.html
+        - id: loan-processing-swagger-assets
+          uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
+          predicates:
+            - Path=/webjars/**
         - id: loan-processing-api-docs
           uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
           predicates:
@@ -51,20 +55,21 @@ spring:
 
 security:
   jwt:
-    # Keep this aligned with loan-processing JWT secret.
-    secret: ${JWT_SECRET:change-me-to-a-very-long-secret-key-at-least-32-bytes}
+    secret: ${JWT_SECRET}
 
 management:
+  server:
+    port: 8086
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus,metrics,env
+        include: health,prometheus
       base-path: /actuator
   endpoint:
     prometheus:
       enabled: true
     health:
-      show-details: always
+      show-details: never
   metrics:
     tags:
       application: api-gateway

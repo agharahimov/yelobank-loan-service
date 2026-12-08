@@ -2,7 +2,7 @@ global:
   scrape_interval: 15s
   evaluation_interval: 15s
   external_labels:
-    cluster: 'yelobank-production'
+    cluster: 'yelobank-local'
     environment: 'development'
 
 scrape_configs:
@@ -19,7 +19,7 @@ scrape_configs:
     scrape_timeout: 10s
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['host.docker.internal:8081']
+      - targets: ['loan-processing:8081']
         labels:
           service: 'loan-processing'
           application: 'loan-processing'
@@ -29,7 +29,7 @@ scrape_configs:
     scrape_timeout: 10s
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['host.docker.internal:8080']
+      - targets: ['api-gateway:8086']
         labels:
           service: 'api-gateway'
           application: 'api-gateway'
@@ -39,7 +39,7 @@ scrape_configs:
     scrape_timeout: 10s
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['host.docker.internal:8082']
+      - targets: ['mock-credit-bureau:8082']
         labels:
           service: 'mock-credit-bureau'
           application: 'mock-credit-bureau'
@@ -49,7 +49,7 @@ scrape_configs:
     scrape_timeout: 10s
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['host.docker.internal:8083']
+      - targets: ['mock-core-banking:8083']
         labels:
           service: 'mock-core-banking'
           application: 'mock-core-banking'
@@ -59,7 +59,7 @@ scrape_configs:
     scrape_timeout: 10s
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['host.docker.internal:8084']
+      - targets: ['mock-kyc-service:8084']
         labels:
           service: 'mock-kyc-service'
           application: 'mock-kyc-service'
@@ -69,7 +69,7 @@ scrape_configs:
     scrape_timeout: 10s
     metrics_path: '/actuator/prometheus'
     static_configs:
-      - targets: ['host.docker.internal:8085']
+      - targets: ['mock-notification:8085']
         labels:
           service: 'mock-notification'
           application: 'mock-notification'
