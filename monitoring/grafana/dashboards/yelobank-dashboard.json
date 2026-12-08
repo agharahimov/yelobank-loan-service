@@ -232,14 +232,29 @@
     },
     {
       "id": 18,
-      "title": "Kafka Producer Rate",
+      "title": "Successful Kafka Messages (rolling 1m)",
       "type": "timeseries",
       "gridPos": {"h": 5, "w": 9, "x": 6, "y": 23},
       "targets": [{
         "datasource": "Prometheus",
-        "expr": "sum(rate(spring_kafka_template_seconds_count{application=\"loan-processing\"}[1m]))",
-        "legendFormat": "Records/sec"
-      }]
+        "expr": "sum(increase(spring_kafka_listener_seconds_count{application=\"loan-processing\",result=\"success\"}[1m]))",
+        "legendFormat": "Messages"
+      }],
+      "fieldConfig": {
+        "defaults": {
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisSoftMin": 0,
+            "axisPlacement": "auto",
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 15
+          }
+        }
+      }
     },
     {
       "id": 19,
