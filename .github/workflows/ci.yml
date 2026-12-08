@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: loanflow-ci
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: true
+      - name: Backend tests and JARs
+        run: ./gradlew test bootJar --no-daemon --max-workers=2 --console=plain
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Frontend checks
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm run build
+          npx playwright install --with-deps chromium
+
+      - name: Start local smoke-test stack
+        run: |
+          umask 077
+          cp .env.example .env
+          {
+            echo POSTGRES_USER=loanflow_ci
+            echo GRAFANA_ADMIN_USER=loanflow_ci
+            echo "POSTGRES_PASSWORD=$(openssl rand -hex 32)"
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 32)"
+          } >> .env
+          docker compose -p "$COMPOSE_PROJECT_NAME" up -d --build --wait --wait-timeout 180
+          curl --retry 5 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:18080/v3/api-docs -o /dev/null
+
+      - name: Packaged frontend browser smoke test
+        working-directory: frontend
+        run: npm run test:browser
+
+      - name: Stop isolated CI stack
+        if: always() && hashFiles('.env') != ''
+        run: docker compose -p "$COMPOSE_PROJECT_NAME" down --volumes

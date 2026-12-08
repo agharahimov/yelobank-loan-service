@@ -55,6 +55,8 @@ flowchart LR
 
 The loan service combines HTTP controllers, application services, domain models, and outbound ports and adapters. Controllers call application services directly. Some ports use Reactor or adapter DTOs, and cross-cutting audit and authentication code uses repositories directly. PostgreSQL transactions couple durable workflow changes with outbox records. The relay publishes to Kafka, and consumers and mock adapters use idempotency to tolerate replay.
 
+Some read endpoints use outbound repositories directly for projections. PostgreSQL stores loan state and application idempotency, while Redis stores refresh-token state and gateway rate-limit counters.
+
 ### Loan lifecycle
 
 ```mermaid
@@ -195,7 +197,15 @@ npm run typecheck --prefix frontend
 npm run build --prefix frontend
 ```
 
-For a browser smoke test, use the customer and officer walkthrough on the containerized frontend. Check sign-out, nested-page refresh, and the active loan's history and repayment schedule.
+Run the Playwright smoke test against the running packaged frontend. It registers a synthetic customer, submits an application, opens its offer via a nested route, and signs out.
+
+```sh
+cd frontend
+npx playwright install chromium
+npm run test:browser
+```
+
+Set `LOANFLOW_URL` to test a different local frontend address. For broader customer and officer coverage, use the walkthrough above.
 
 ## Monitoring and database inspection
 
