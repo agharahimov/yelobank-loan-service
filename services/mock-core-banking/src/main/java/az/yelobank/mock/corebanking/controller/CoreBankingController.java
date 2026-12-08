@@ -144,10 +144,6 @@ public class CoreBankingController {
         if (existingByKey != null) {
             return responseForCompatibleRequest(existingByKey, request);
         }
-        if (findByLoanId(request.getLoanId()) != null) {
-            throw new DisbursementConflictException("Loan already has a disbursement");
-        }
-
         jdbcTemplate.update(
                 "INSERT INTO " + SCHEMA + ".accounts (customer_id, balance, currency) "
                         + "VALUES (?, ?, ?) ON CONFLICT (customer_id) DO NOTHING",
@@ -217,13 +213,6 @@ public class CoreBankingController {
                 "SELECT idempotency_key, loan_id, customer_id, amount, currency, transaction_id, disbursed_at "
                         + "FROM " + SCHEMA + ".disbursements WHERE idempotency_key = ?",
                 idempotencyKey);
-    }
-
-    private DisbursementRecord findByLoanId(UUID loanId) {
-        return findRecord(
-                "SELECT idempotency_key, loan_id, customer_id, amount, currency, transaction_id, disbursed_at "
-                        + "FROM " + SCHEMA + ".disbursements WHERE loan_id = ?",
-                loanId);
     }
 
     private DisbursementRecord findRecord(String sql, UUID value) {
