@@ -23,8 +23,8 @@
       "gridPos": {"h": 4, "w": 6, "x": 0, "y": 1},
       "targets": [{
         "datasource": "Prometheus",
-        "expr": "sum(up{application=~\"loan-processing|api-gateway\"})",
-        "legendFormat": "Services UP"
+        "expr": "sum(up{job=~\"loan-processing|api-gateway|mock-.*\"})",
+        "legendFormat": "Application targets UP"
       }],
       "options": {"colorMode": "background", "graphMode": "area"},
       "fieldConfig": {
@@ -33,7 +33,7 @@
     },
     {
       "id": 3,
-      "title": "JVM Heap Memory",
+      "title": "JVM Heap Memory (bytes)",
       "type": "timeseries",
       "gridPos": {"h": 4, "w": 9, "x": 6, "y": 1},
       "targets": [{
@@ -42,7 +42,7 @@
         "legendFormat": "Used"
       }, {
         "datasource": "Prometheus",
-        "expr": "sum(jvm_memory_max_bytes{area=\"heap\",application=\"loan-processing\"})",
+        "expr": "sum(jvm_memory_max_bytes{area=\"heap\",application=\"loan-processing\"} >= 0)",
         "legendFormat": "Max"
       }]
     },
@@ -81,7 +81,7 @@
     },
     {
       "id": 7,
-      "title": "HTTP Latency (p95)",
+      "title": "HTTP Latency (p95, seconds)",
       "type": "timeseries",
       "gridPos": {"h": 5, "w": 8, "x": 8, "y": 6},
       "targets": [{
@@ -103,7 +103,7 @@
     },
     {
       "id": 9,
-      "title": "Event Processing Rate",
+      "title": "Kafka Listener Event Rate (events/s)",
       "type": "timeseries",
       "gridPos": {"h": 5, "w": 12, "x": 0, "y": 11},
       "targets": [{
@@ -114,7 +114,7 @@
     },
     {
       "id": 10,
-      "title": "WebFlux Threads",
+      "title": "Live JVM Threads",
       "type": "timeseries",
       "gridPos": {"h": 5, "w": 12, "x": 12, "y": 11},
       "targets": [{
@@ -154,7 +154,7 @@
   ,
     {
       "id": 13,
-      "title": "Loan Status",
+      "title": "Loan Lifecycle Transitions (cumulative)",
       "type": "bargauge",
       "gridPos": {"h": 5, "w": 6, "x": 6, "y": 17},
       "targets": [
@@ -171,12 +171,14 @@
       "gridPos": {"h": 5, "w": 6, "x": 12, "y": 17},
       "targets": [{
         "datasource": "Prometheus",
-        "expr": "sum(yelobank_kyc_passed_total) / (sum(yelobank_kyc_passed_total) + sum(yelobank_kyc_failed_total) + 1) * 100",
+        "expr": "100 * (sum(increase(yelobank_kyc_passed_total[$__range])) or vector(0)) / (((sum(increase(yelobank_kyc_passed_total[$__range])) or vector(0)) + (sum(increase(yelobank_kyc_failed_total[$__range])) or vector(0))) > 0)",
         "legendFormat": "Pass %"
       }],
-      "options": {"min": 0, "max": 100, "unit": "percent"},
       "fieldConfig": {
         "defaults": {
+          "min": 0,
+          "max": 100,
+          "unit": "percent",
           "thresholds": {
             "steps": [
               {"value": 0, "color": "red"},
@@ -241,17 +243,113 @@
     },
     {
       "id": 19,
-      "title": "Repository Operation Duration",
+      "title": "Repository Operation Duration (seconds)",
       "type": "timeseries",
       "gridPos": {"h": 5, "w": 9, "x": 15, "y": 23},
       "targets": [{
         "datasource": "Prometheus",
-        "expr": "rate(spring_data_repository_invocations_seconds_sum{application=\"loan-processing\"}[5m]) / rate(spring_data_repository_invocations_seconds_count{application=\"loan-processing\"}[5m])",
+        "expr": "rate(spring_data_repository_invocations_seconds_sum{application=\"loan-processing\"}[5m]) / (rate(spring_data_repository_invocations_seconds_count{application=\"loan-processing\"}[5m]) > 0)",
         "legendFormat": "Avg Duration (seconds)"
       }],
       "options": {
         "legend": {"displayMode": "table"}
       }
+    },
+    {
+      "id": 20,
+      "title": "RELIABILITY METRICS",
+      "type": "row",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 28},
+      "collapsed": false
+    },
+    {
+      "id": 21,
+      "title": "Kafka Retries",
+      "type": "timeseries",
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 29},
+      "targets": [{
+        "datasource": "Prometheus",
+        "expr": "sum by (topic) (increase(yelobank_kafka_retries_total[$__range]))",
+        "legendFormat": "{{topic}}"
+      }]
+    },
+    {
+      "id": 22,
+      "title": "Kafka Dead-lettered Events",
+      "type": "timeseries",
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 29},
+      "targets": [{
+        "datasource": "Prometheus",
+        "expr": "sum by (topic) (increase(yelobank_kafka_dead_lettered_total[$__range]))",
+        "legendFormat": "{{topic}}"
+      }]
+    },
+    {
+      "id": 23,
+      "title": "Outbox Publications",
+      "type": "timeseries",
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 29},
+      "targets": [{
+        "datasource": "Prometheus",
+        "expr": "sum by (event_type) (increase(loan_outbox_publish_success_total[$__range]))",
+        "legendFormat": "{{event_type}}"
+      }]
+    },
+    {
+      "id": 24,
+      "title": "Outbox Publication Failures",
+      "type": "timeseries",
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 29},
+      "targets": [{
+        "datasource": "Prometheus",
+        "expr": "sum by (event_type) (increase(loan_outbox_publish_failures_total[$__range]))",
+        "legendFormat": "{{event_type}}"
+      }]
+    },
+    {
+      "id": 25,
+      "title": "Disbursement Outcomes",
+      "type": "bargauge",
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 34},
+      "targets": [
+        {"datasource": "Prometheus", "expr": "sum(yelobank_disbursement_success_total)", "legendFormat": "Success"},
+        {"datasource": "Prometheus", "expr": "sum(yelobank_disbursement_failure_total)", "legendFormat": "Failure"},
+        {"datasource": "Prometheus", "expr": "sum(yelobank_disbursement_retried_total)", "legendFormat": "Retried"}
+      ]
+    },
+    {
+      "id": 26,
+      "title": "Credit Scoring Outcomes",
+      "type": "bargauge",
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 34},
+      "targets": [
+        {"datasource": "Prometheus", "expr": "sum(yelobank_credit_score_requests_total)", "legendFormat": "Requests"},
+        {"datasource": "Prometheus", "expr": "sum(yelobank_credit_score_success_total)", "legendFormat": "Successful"},
+        {"datasource": "Prometheus", "expr": "sum(yelobank_credit_score_failed_total)", "legendFormat": "Failed"},
+        {"datasource": "Prometheus", "expr": "sum(yelobank_loans_rejected_total)", "legendFormat": "Rejected"}
+      ]
+    },
+    {
+      "id": 27,
+      "title": "KYC Manual Reviews",
+      "type": "stat",
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 34},
+      "targets": [{
+        "datasource": "Prometheus",
+        "expr": "sum(yelobank_kyc_manual_review_total)",
+        "legendFormat": "Manual reviews"
+      }]
+    },
+    {
+      "id": 28,
+      "title": "Notification Delivery Results",
+      "type": "timeseries",
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 34},
+      "targets": [{
+        "datasource": "Prometheus",
+        "expr": "sum by (result) (mock_notifications_total)",
+        "legendFormat": "{{result}}"
+      }]
     }
   ],
   "schemaVersion": 38,
