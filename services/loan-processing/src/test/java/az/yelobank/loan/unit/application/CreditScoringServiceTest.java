@@ -1,14 +1,17 @@
 package az.yelobank.loan.unit.application;
 
 import az.yelobank.loan.application.port.out.CreditBureauPort;
+import az.yelobank.loan.application.port.out.CustomerProfilePort;
 import az.yelobank.loan.application.port.out.EventPublisherPort;
 import az.yelobank.loan.application.port.out.LoanRepositoryPort;
 import az.yelobank.loan.application.port.out.MetricsPort;
 import az.yelobank.loan.application.service.AuditLogService;
 import az.yelobank.loan.application.service.CreditScoringService;
 import az.yelobank.loan.domain.enums.LoanStatus;
+import az.yelobank.loan.domain.exception.CreditScoringUnavailableException;
 import az.yelobank.loan.domain.model.Loan;
 import az.yelobank.loan.infrastructure.web.dto.response.CreditScoreResponse;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -19,21 +22,37 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
-/**
- * Unit tests for CreditScoringService.
- * Tests credit score logic with mocked dependencies.
- */
 @ExtendWith(MockitoExtension.class)
 class CreditScoringServiceTest {
 
+    @Test
+    void shouldDeserializeMockCreditBureauCamelCaseResponse() throws Exception {
+        CreditScoreResponse response = new ObjectMapper().readValue(
+                "{\"finCode\":\"ABC12345\",\"score\":750,\"riskLevel\":\"LOW\"}",
+                CreditScoreResponse.class
+        );
+
+        assertEquals("ABC12345", response.getFinCode());
+        assertEquals(750, response.getScore());
+        assertEquals("LOW", response.getRiskLevel());
+    }
+
     @Mock
     private CreditBureauPort creditBureauPort;
+
+    @Mock
+    private CustomerProfilePort customerProfilePort;
 
     @Mock
     private LoanRepositoryPort loanRepository;
@@ -52,16 +71,18 @@ class CreditScoringServiceTest {
 
     private Loan pendingLoan;
     private UUID loanId;
+    private UUID customerId;
     private String finCode;
 
     @BeforeEach
     void setUp() {
         loanId = UUID.randomUUID();
-        finCode = "1234567";
+        customerId = UUID.randomUUID();
+        finCode = "ABC12345";
 
         pendingLoan = Loan.builder()
                 .id(loanId)
-                .customerId(UUID.randomUUID())
+                .customerId(customerId)
                 .amount(BigDecimal.valueOf(5000.00))
                 .termMonths(12)
                 .purpose("Personal loan")
@@ -71,227 +92,115 @@ class CreditScoringServiceTest {
                 .createdAt(LocalDateTime.now())
                 .updatedAt(LocalDateTime.now())
                 .build();
+
+        lenient().when(customerProfilePort.findFinCodeById(customerId)).thenReturn(Mono.just(finCode));
+        lenient().when(loanRepository.update(any(Loan.class)))
+                .thenAnswer(invocation -> Mono.just(invocation.getArgument(0)));
+        lenient().when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
+        lenient().when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString()))
+                .thenReturn(Mono.empty());
     }
 
     @Test
-    void shouldProcessCreditScoringSuccessfully() {
-        // Given
-        CreditScoreResponse scoreResponse = new CreditScoreResponse(finCode, 720, "LOW");
+    void shouldResolvePersistedIdentityAndScoreSuccessfully() {
         when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(scoreResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
+        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(new CreditScoreResponse(finCode, 720, "LOW")));
 
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
                 .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORED && loan.getCreditScore() == 720)
                 .verifyComplete();
 
-        // Then
-        verify(loanRepository).findById(loanId);
+        verify(customerProfilePort).findFinCodeById(customerId);
         verify(creditBureauPort).getCreditScore(finCode);
-        verify(loanRepository).update(any(Loan.class));
         verify(eventPublisher).publishLoanScoringCompleted(loanId.toString(), 720);
-        verify(auditLogService).logStatusChange(any(), eq(LoanStatus.PENDING), eq(LoanStatus.SCORED), anyString(), any(), anyString());
         verify(metricsPort, never()).incrementLoanRejected();
     }
 
     @Test
-    void shouldRejectLoanWithLowCreditScore() {
-        // Given
-        CreditScoreResponse lowScoreResponse = new CreditScoreResponse(finCode, 450, "HIGH");
+    void shouldRejectLoanWhenScoreIsBelowThreshold() {
         when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(lowScoreResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
+        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(new CreditScoreResponse(finCode, 450, "HIGH")));
 
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
                 .expectNextMatches(loan -> loan.getStatus() == LoanStatus.REJECTED && loan.getCreditScore() == 450)
                 .verifyComplete();
 
-        // Then
-        verify(loanRepository).findById(loanId);
-        verify(creditBureauPort).getCreditScore(finCode);
-        verify(loanRepository).update(any(Loan.class));
-        verify(eventPublisher).publishLoanScoringCompleted(loanId.toString(), 450);
-        verify(auditLogService).logStatusChange(any(), eq(LoanStatus.PENDING), eq(LoanStatus.REJECTED), anyString(), any(), anyString());
         verify(metricsPort).incrementLoanRejected();
+        verify(eventPublisher).publishLoanScoringCompleted(loanId.toString(), 450);
     }
 
     @Test
-    void shouldApproveLoanWithBorderlineScore() {
-        // Given
-        CreditScoreResponse borderlineResponse = new CreditScoreResponse(finCode, 500, "MEDIUM");
+    void shouldKeepLegitimateBorderlineScoreEligible() {
         when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(borderlineResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
+        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(new CreditScoreResponse(finCode, 500, "MEDIUM")));
 
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
                 .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORED && loan.getCreditScore() == 500)
                 .verifyComplete();
-
-        // Then
-        verify(metricsPort, never()).incrementLoanRejected();
     }
 
     @Test
-    void shouldApproveLoanWithHighScore() {
-        // Given
-        CreditScoreResponse highScoreResponse = new CreditScoreResponse(finCode, 850, "VERY_LOW");
+    void shouldMarkScoringFailedWhenBureauIsUnavailableWithoutPublishingScore() {
         when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(highScoreResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
+        when(creditBureauPort.getCreditScore(finCode))
+                .thenReturn(Mono.error(new CreditScoringUnavailableException("unavailable")));
 
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORED && loan.getCreditScore() == 850)
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
+                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORING_FAILED && loan.getCreditScore() == null)
                 .verifyComplete();
 
-        // Then
-        verify(metricsPort, never()).incrementLoanRejected();
+        verify(eventPublisher, never()).publishLoanScoringCompleted(anyString(), anyInt());
+        verify(auditLogService).logStatusChange(
+                loanId, LoanStatus.PENDING, LoanStatus.SCORING_FAILED, "SYSTEM",
+                pendingLoan.getCorrelationId(), "Credit scoring could not be completed");
     }
 
     @Test
-    void shouldHandleCreditBureauError() {
-        // Given
+    void shouldMarkScoringFailedWhenBureauReturnsInvalidScoreOrCustomer() {
         when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.error(new RuntimeException("Credit bureau service unavailable")));
+        when(creditBureauPort.getCreditScore(finCode))
+                .thenReturn(Mono.just(new CreditScoreResponse("OTHER123", 1001, "LOW")));
 
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectError(RuntimeException.class)
-                .verify();
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
+                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORING_FAILED)
+                .verifyComplete();
 
-        // Then
-        verify(loanRepository).findById(loanId);
-        verify(creditBureauPort).getCreditScore(finCode);
-        verify(loanRepository, never()).update(any(Loan.class));
-        verify(metricsPort, never()).incrementLoanRejected();
+        verify(eventPublisher, never()).publishLoanScoringCompleted(anyString(), anyInt());
     }
 
     @Test
-    void shouldHandleLoanNotFoundError() {
-        // Given
+    void shouldMarkScoringFailedWhenCustomerIdentityIsMissing() {
+        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
+        when(customerProfilePort.findFinCodeById(customerId)).thenReturn(Mono.empty());
+
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
+                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORING_FAILED)
+                .verifyComplete();
+
+        verify(creditBureauPort, never()).getCreditScore(anyString());
+        verify(eventPublisher, never()).publishLoanScoringCompleted(anyString(), anyInt());
+    }
+
+    @Test
+    void shouldCompleteEmptyWhenLoanDoesNotExist() {
         when(loanRepository.findById(loanId)).thenReturn(Mono.empty());
 
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectError()
-                .verify();
-
-        // Then
-        verify(loanRepository).findById(loanId);
-        verify(creditBureauPort, never()).getCreditScore(anyString());
-        verify(loanRepository, never()).update(any(Loan.class));
-    }
-
-    @Test
-    void shouldHandleLoanRepositoryUpdateError() {
-        // Given
-        CreditScoreResponse scoreResponse = new CreditScoreResponse(finCode, 720, "LOW");
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(scoreResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.error(new RuntimeException("Database update failed")));
-
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectError(RuntimeException.class)
-                .verify();
-
-        // Then
-        verify(loanRepository).findById(loanId);
-        verify(creditBureauPort).getCreditScore(finCode);
-        verify(loanRepository).update(any(Loan.class));
-    }
-
-    @Test
-    void shouldUpdateLoanWithTimestamp() {
-        // Given
-        CreditScoreResponse scoreResponse = new CreditScoreResponse(finCode, 720, "LOW");
-        LocalDateTime beforeUpdate = LocalDateTime.now();
-        
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(scoreResponse));
-        when(loanRepository.update(any(Loan.class))).thenAnswer(invocation -> {
-            Loan loan = invocation.getArgument(0);
-            return Mono.just(loan);
-        });
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
-
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectNextMatches(loan -> loan.getUpdatedAt().isAfter(beforeUpdate) || loan.getUpdatedAt().isEqual(beforeUpdate))
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
                 .verifyComplete();
 
-        // Then
-        verify(loanRepository).update(any(Loan.class));
+        verify(customerProfilePort, never()).findFinCodeById(any());
     }
 
     @Test
-    void shouldCallMetricsPortOnlyOnRejection() {
-        // Given - Test with approval (should NOT call metrics)
-        CreditScoreResponse approveResponse = new CreditScoreResponse(finCode, 720, "LOW");
+    void shouldPropagateLoanPersistenceFailure() {
         when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(approveResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
+        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(new CreditScoreResponse(finCode, 720, "LOW")));
+        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.error(new IllegalStateException("database failure")));
 
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORED)
-                .verifyComplete();
+        StepVerifier.create(creditScoringService.processCreditScoring(loanId))
+                .expectError(IllegalStateException.class)
+                .verify(Duration.ofSeconds(5));
 
-        // Then
-        verify(metricsPort, never()).incrementLoanRejected();
-    }
-
-    @Test
-    void shouldCallMetricsPortOnRejection() {
-        // Given - Test with rejection (should call metrics)
-        CreditScoreResponse rejectResponse = new CreditScoreResponse(finCode, 450, "HIGH");
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(rejectResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
-
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.REJECTED)
-                .verifyComplete();
-
-        // Then
-        verify(metricsPort).incrementLoanRejected();
-    }
-
-    @Test
-    void shouldHandleRetryWithFallback() {
-        // Given - Credit bureau fails, fallback should return neutral score
-        when(loanRepository.findById(loanId)).thenReturn(Mono.just(pendingLoan));
-        // Simulate circuit breaker open or all retries exhausted - fallback returns score 500
-        CreditScoreResponse fallbackResponse = new CreditScoreResponse(finCode, 500, "MEDIUM");
-        when(creditBureauPort.getCreditScore(finCode)).thenReturn(Mono.just(fallbackResponse));
-        when(loanRepository.update(any(Loan.class))).thenReturn(Mono.just(pendingLoan));
-        when(eventPublisher.publishLoanScoringCompleted(anyString(), anyInt())).thenReturn(Mono.empty());
-        when(auditLogService.logStatusChange(any(), any(), any(), anyString(), any(), anyString())).thenReturn(Mono.empty());
-
-        // When
-        StepVerifier.create(creditScoringService.processCreditScoring(loanId, finCode))
-                .expectNextMatches(loan -> loan.getStatus() == LoanStatus.SCORED && loan.getCreditScore() == 500)
-                .verifyComplete();
-
-        // Then - Should still process with fallback score
-        verify(creditBureauPort).getCreditScore(finCode);
-        verify(metricsPort, never()).incrementLoanRejected();
+        verify(auditLogService, never()).logStatusChange(any(), eq(LoanStatus.PENDING), any(), anyString(), any(), anyString());
     }
 }

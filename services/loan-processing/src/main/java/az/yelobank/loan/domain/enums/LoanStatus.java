@@ -6,6 +6,7 @@ package az.yelobank.loan.domain.enums;
 public enum LoanStatus {
     PENDING,                    // Stage 1: Initial application
     SCORED,                     // Stage 2: Credit score received
+    SCORING_FAILED,             // Stage 2: Credit bureau or customer identity lookup failed
     REJECTED,                   // Stage 2: Score < 500
     OFFER_GENERATED,            // Stage 3: Offer calculated and saved
     OFFER_ACCEPTED,             // Stage 4: Customer accepts offer

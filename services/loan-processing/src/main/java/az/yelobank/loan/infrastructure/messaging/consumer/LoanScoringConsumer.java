@@ -3,6 +3,7 @@ package az.yelobank.loan.infrastructure.messaging.consumer;
 import az.yelobank.loan.application.service.CreditScoringService;
 import az.yelobank.loan.infrastructure.web.CorrelationIdFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
@@ -11,7 +12,6 @@ import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
@@ -35,21 +35,14 @@ public class LoanScoringConsumer {
     public void consumeLoanApplication(ConsumerRecord<String, String> record) {
         String message = record.value();
         String correlationId = extractCorrelationId(record);
-        log.info("[Stage 2] Received LoanApplicationReceived event on topic loan-applications: {}", message);
+        log.info("[Stage 2] Received LoanApplicationReceived event");
 
         try {
-            Map<String, Object> event = objectMapper.readValue(message, HashMap.class);
+            Map<String, Object> event = objectMapper.readValue(message, new TypeReference<>() {});
             String loanId = (String) event.get("loanId");
-            String customerId = (String) event.get("customerId");
+            log.info("[Stage 2] Triggering credit scoring for loanId={}", loanId);
 
-            log.info("[Stage 2] Parsed event -> loanId={}, customerId={}", loanId, customerId);
-
-            // In production, fetch FIN code from customer profile service; allow event to carry it for now
-            String finCode = (String) event.getOrDefault("finCode", "1234567");  // Placeholder if not provided in event
-
-            log.info("[Stage 2] Triggering credit scoring for loanId={} using FIN code={}", loanId, finCode);
-
-            creditScoringService.processCreditScoring(UUID.fromString(loanId), finCode)
+            creditScoringService.processCreditScoring(UUID.fromString(loanId))
                     .contextWrite(ctx -> ctx.put(CorrelationIdFilter.CORRELATION_ID_KEY, correlationId))
                     .doOnSuccess(loan -> log.info("[Stage 2] Credit scoring completed for loanId={} status={} score={}",
                             loan.getId(), loan.getStatus(), loan.getCreditScore()))

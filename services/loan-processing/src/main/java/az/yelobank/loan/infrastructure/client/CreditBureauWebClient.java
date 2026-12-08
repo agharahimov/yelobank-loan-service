@@ -1,6 +1,7 @@
 package az.yelobank.loan.infrastructure.client;
 
 import az.yelobank.loan.application.port.out.CreditBureauPort;
+import az.yelobank.loan.domain.exception.CreditScoringUnavailableException;
 import az.yelobank.loan.infrastructure.web.dto.response.CreditScoreResponse;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
@@ -38,12 +39,13 @@ public class CreditBureauWebClient implements CreditBureauPort {
 
     @Override
     public Mono<CreditScoreResponse> getCreditScore(String finCode) {
-        log.debug("Calling Mock Credit Bureau for FIN code: {}", finCode);
+        log.debug("Calling Mock Credit Bureau for a customer scoring request");
 
         return webClient.get()
                 .uri("/api/v1/credit-score/{finCode}", finCode)
                 .retrieve()
                 .bodyToMono(CreditScoreResponse.class)
+                .switchIfEmpty(Mono.error(new CreditScoringUnavailableException("Credit bureau returned no response")))
                 .retryWhen(Retry.backoff(3, Duration.ofMillis(500))
                         .maxBackoff(Duration.ofMillis(2000))
                         .filter(throwable -> throwable instanceof TimeoutException
@@ -52,17 +54,12 @@ public class CreditBureauWebClient implements CreditBureauPort {
                                 || throwable instanceof org.springframework.web.reactive.function.client.WebClientRequestException)
                         .onRetryExhaustedThrow((retryBackoffSpec, retrySignal) -> retrySignal.failure()))
                 .transformDeferred(CircuitBreakerOperator.of(circuitBreaker))
-                .doOnSuccess(response -> log.info("Received credit score from bureau: {} for FIN: {}", response.getScore(), finCode))
-                .doOnError(error -> log.error("Error calling Credit Bureau for FIN: {}", finCode, error))
-                .onErrorResume(error -> {
-                    // Fallback when circuit breaker is open or all retries exhausted
-                    log.warn("Credit Bureau fallback triggered for FIN: {}. Cause: {}", finCode, error.getMessage());
-                    return Mono.just(CreditScoreResponse.builder()
-                            .finCode(finCode)
-                            .score(500)  // Minimum passable score
-                            .riskLevel("MEDIUM")
-                            .build());
-                });
+                .doOnSuccess(response -> log.info("Received credit score from bureau"))
+                .doOnError(error -> log.warn("Credit bureau request failed with {}",
+                        error.getClass().getSimpleName()))
+                .onErrorMap(error -> error instanceof CreditScoringUnavailableException
+                        ? error
+                        : new CreditScoringUnavailableException("Credit bureau is unavailable", error));
     }
 }
 
