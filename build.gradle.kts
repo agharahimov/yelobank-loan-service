@@ -23,6 +23,7 @@ subprojects {
     configure<io.spring.gradle.dependencymanagement.dsl.DependencyManagementExtension> {
         dependencies {
             dependency("org.springframework.security:spring-security-crypto:6.3.10")
+            dependency("org.postgresql:postgresql:42.7.14")
         }
     }
 
