@@ -20,6 +20,11 @@ subprojects {
     apply(plugin = "io.spring.dependency-management")
 
     extra["netty.version"] = "4.1.141.Final"
+    configure<io.spring.gradle.dependencymanagement.dsl.DependencyManagementExtension> {
+        dependencies {
+            dependency("org.springframework.security:spring-security-crypto:6.3.10")
+        }
+    }
 
     group = "az.yelobank"
     version = "0.0.1-SNAPSHOT"

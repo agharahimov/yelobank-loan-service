@@ -14,10 +14,13 @@ import io.jsonwebtoken.Claims;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
@@ -94,6 +97,47 @@ class AuthServiceTest {
         verify(customerRepository).existsByFinCode("1234567");
         verify(passwordEncoder).encode("TestPassword123!");
         verify(customerRepository).save(any(CustomerEntity.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsPasswordsBeyondBCryptByteLimitBeforeAccessingCredentials(boolean multibyte) {
+        String password = multibyte ? "é".repeat(36) + "x" : "x".repeat(73);
+        RegisterRequest request = new RegisterRequest(
+                registerRequest.fullName(), registerRequest.finCode(),
+                registerRequest.email(), registerRequest.phone(), password);
+
+        StepVerifier.create(authService.register(request))
+                .expectErrorMatches(error -> error instanceof ResponseStatusException response
+                        && response.getStatusCode() == HttpStatus.BAD_REQUEST)
+                .verify();
+        StepVerifier.create(authService.provisionDemoOfficer(request))
+                .expectErrorMatches(error -> error instanceof ResponseStatusException response
+                        && response.getStatusCode() == HttpStatus.BAD_REQUEST)
+                .verify();
+        StepVerifier.create(authService.login(new LoginRequest(request.email(), password)))
+                .expectErrorMatches(error -> error instanceof ResponseStatusException response
+                        && response.getStatusCode() == HttpStatus.UNAUTHORIZED)
+                .verify();
+
+        verifyNoInteractions(customerRepository, passwordEncoder, jwtService, refreshTokenPort);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void acceptsExactly72BytesWithTheRealBCryptEncoder(boolean multibyte) {
+        String password = multibyte ? "é".repeat(36) : "x".repeat(72);
+        BCryptPasswordEncoder bcrypt = new BCryptPasswordEncoder(4);
+        AuthService realEncoderAuth = new AuthService(customerRepository, bcrypt, jwtService, refreshTokenPort);
+        customer.setPasswordHash(bcrypt.encode(password));
+        when(customerRepository.findByEmail(customer.getEmail())).thenReturn(Mono.just(customer));
+        when(jwtService.generateAccessToken(customer.getId(), customer.getEmail(), "CUSTOMER")).thenReturn("access-token");
+        when(jwtService.generateRefreshToken(customer.getId())).thenReturn("refresh-token");
+        when(refreshTokenPort.storeToken(customer.getId(), "refresh-token")).thenReturn(Mono.empty());
+
+        StepVerifier.create(realEncoderAuth.login(new LoginRequest(customer.getEmail(), password)))
+                .expectNextCount(1)
+                .verifyComplete();
     }
 
     @Test

@@ -10,6 +10,7 @@ import az.yelobank.loan.infrastructure.web.dto.request.RegisterRequest;
 import az.yelobank.loan.infrastructure.web.dto.response.AuthResponse;
 import az.yelobank.loan.infrastructure.web.dto.response.RegisterResponse;
 import io.jsonwebtoken.Claims;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.UUID;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -50,6 +51,10 @@ public class AuthService {
     }
 
     private Mono<RegisterResponse> register(RegisterRequest request, String role) {
+        if (exceedsBCryptLimit(request.password())) {
+            return Mono.error(new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Password must be at most 72 UTF-8 bytes"));
+        }
         String email = request.email().trim().toLowerCase(Locale.ROOT);
         String finCode = request.finCode().trim().toUpperCase(Locale.ROOT);
 
@@ -87,6 +92,9 @@ public class AuthService {
     }
 
     public Mono<AuthResponse> login(LoginRequest request) {
+        if (exceedsBCryptLimit(request.password())) {
+            return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials"));
+        }
         return customerRepository.findByEmail(request.email().trim().toLowerCase(Locale.ROOT))
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials")))
                 .flatMap(customer -> {
@@ -96,6 +104,10 @@ public class AuthService {
 
                     return issueTokens(customer);
                 });
+    }
+
+    private static boolean exceedsBCryptLimit(String password) {
+        return password.getBytes(StandardCharsets.UTF_8).length > 72;
     }
 
     private ResponseStatusException registrationConflict() {
