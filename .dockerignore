@@ -10,3 +10,13 @@ selfie.jpg
 .codex
 .aws
 frontend
+.copilot
+.idea
+.vscode
+**/*.log
+coverage
+playwright-report
+test-results
+tmp
+private-fixtures
+screenshots

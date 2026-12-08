@@ -43,3 +43,16 @@ out/
 /id_back.jpg
 /id_front.jpg
 /selfie.jpg
+
+# Local logs, test artifacts, and agent state
+*.log
+/coverage/
+/playwright-report/
+/test-results/
+/tmp/
+/.codex/
+/.agents/
+/.copilot/
+/.aws/
+/AGENTS.local.md
+/private-fixtures/
