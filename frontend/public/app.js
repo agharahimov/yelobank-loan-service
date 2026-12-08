@@ -153,6 +153,8 @@ function go(route) {
 }
 
 function signOut(message = '') {
+  view++;
+  clearTimeout(pollTimer);
   saveSession(null);
   detailPages = new Map();
   submittedLoan = null;
