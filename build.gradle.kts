@@ -19,6 +19,8 @@ subprojects {
     apply(plugin = "org.springframework.boot")
     apply(plugin = "io.spring.dependency-management")
 
+    extra["netty.version"] = "4.1.141.Final"
+
     group = "az.yelobank"
     version = "0.0.1-SNAPSHOT"
 

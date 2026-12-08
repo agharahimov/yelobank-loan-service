@@ -13,6 +13,10 @@ spring:
       add-mappings: false
   cloud:
     gateway:
+      forwarded:
+        enabled: false
+      x-forwarded:
+        enabled: false
       routes:
         - id: loan-processing-auth
           uri: ${LOAN_PROCESSING_URL:http://loan-processing:8081}
